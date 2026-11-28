@@ -643,6 +643,7 @@ struct Norm {
     s: Summary,
     /// The Claude-shaped stream's own reader, for a provider that writes one.
     claude: Option<Collector>,
+    last_cursor_call_id: Option<String>,
     turns: u64,
     /// The assistant text since the last tool call or step: the final message, never an earlier turn's narration.
     turn: Vec<(Option<String>, String)>,
@@ -846,18 +847,41 @@ impl Norm {
         }
     }
 
+    fn cursor_tool_key(m: &serde_json::Map<String, Value>) -> Option<(&str, &Value)> {
+        if let Some((k, v)) = m
+            .iter()
+            .find(|(k, _)| *k == "function" || k.ends_with("ToolCall"))
+        {
+            return Some((k.as_str(), v));
+        }
+        m.iter()
+            .find(|(_, v)| {
+                v.as_object()
+                    .is_some_and(|o| o.contains_key("args") || o.contains_key("result"))
+            })
+            .map(|(k, v)| (k.as_str(), v))
+    }
+
     fn cursor(&mut self, v: &Value, _: &StreamEvent) {
         match str_at(v, &["/type"]).unwrap_or("") {
             "system" => self.init(v),
-            "assistant" => self.content_blocks(v),
+            "assistant" => {
+                let call_id = str_at(v, &["/model_call_id"]);
+                if call_id.is_none() || call_id != self.last_cursor_call_id.as_deref() {
+                    self.turns += 1;
+                }
+                if let Some(cid) = call_id {
+                    self.last_cursor_call_id = Some(cid.to_string());
+                }
+                self.content_blocks(v);
+            }
             "user" => self.tool_results(v),
             "tool_call" if str_at(v, &["/subtype"]) == Some("completed") => {
                 let id = str_at(v, &["/call_id", "/id"]).unwrap_or("");
-                let Some((key, call)) = v
-                    .get("tool_call")
-                    .and_then(Value::as_object)
-                    .and_then(|m| m.iter().next())
-                else {
+                let Some(m) = v.get("tool_call").and_then(Value::as_object) else {
+                    return;
+                };
+                let Some((key, call)) = Self::cursor_tool_key(m) else {
                     return;
                 };
                 let (name, args) = if key == "function" {
@@ -1434,5 +1458,44 @@ mod tests {
         assert!(s.has_result && s.is_error && s.rate_limit.is_none());
         assert_eq!(s.result_text.as_deref(), Some("sandbox denied"));
         assert_eq!(crate::quota::Limit::from(&s), None);
+    }
+
+    #[test]
+    fn cursor_normalizer_skips_metadata_keys_and_counts_turns() {
+        let review = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/stubs/cursor-review.jsonl"),
+        )
+        .unwrap();
+        let (_, s) = parse_for(Provider::Cursor, &review);
+        let names: Vec<_> = s.tool_uses.iter().map(|t| t.name.as_str()).collect();
+        assert!(!names.contains(&"CompletedAtMs"), "{names:?}");
+        assert_eq!(names, ["Glob", "Read"]);
+        let read = s.tool_uses.iter().find(|t| t.name == "Read").unwrap();
+        assert!(read.input.get("file_path").is_some_and(|v| !v.is_null()));
+        assert_eq!(s.num_turns, Some(3));
+
+        let multi = [
+            r#"{"type":"tool_call","subtype":"completed","call_id":"c1","tool_call":{"completedAtMs":1,"startedAtMs":0,"toolCallId":"x","hookAdditionalContexts":[],"shellToolCall":{"args":{"command":"cargo test"},"result":{"success":{"stdout":"ok","exitCode":0}}}}}"#,
+            r#"{"type":"tool_call","subtype":"completed","call_id":"c2","tool_call":{"completedAtMs":2,"readToolCall":{"args":{"path":"/x.rs"},"result":{"success":{"content":"body"}}}}}"#,
+            r#"{"type":"tool_call","subtype":"completed","call_id":"c3","tool_call":{"editToolCall":{"args":{"path":"/y.rs"},"result":{"success":{}}}}}"#,
+            r#"{"type":"tool_call","subtype":"completed","call_id":"c4","tool_call":{"globToolCall":{"args":{"globPattern":"**/*.rs"},"result":{"success":{}}}}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"a"}]},"model_call_id":"mc-1"}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"b"}]},"model_call_id":"mc-1"}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"c"}]},"model_call_id":"mc-2"}"#,
+        ]
+        .join("\n");
+        let (_, s) = parse_for(Provider::Cursor, &multi);
+        let names: Vec<_> = s.tool_uses.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, ["Bash", "Read", "Edit", "Glob"]);
+        assert_eq!(s.tool_uses[0].input["command"], "cargo test");
+        for t in &s.tool_uses[1..=2] {
+            assert!(
+                t.input.get("file_path").is_some_and(|v| !v.is_null()),
+                "{:?}",
+                t
+            );
+        }
+        assert_eq!(s.num_turns, Some(2));
     }
 }

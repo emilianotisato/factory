@@ -1228,6 +1228,7 @@ fn ship(
         log.decide.len() as u32,
         log.blocks,
     )?;
+    crate::learn::sync::best_effort_feature_log(&feature_dir, &mut std::io::stderr().lock());
     let base = default_branch(run, docs);
     let lines = match retro::changed_lines(&repo, &base) {
         Ok(l) => Some(l),

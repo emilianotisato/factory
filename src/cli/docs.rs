@@ -435,6 +435,7 @@ fn dispatch(root: &Path, verb: Verb, out: &mut dyn Write, err: &mut dyn Write) -
                 };
                 let dir = live_dir(root, &feature)?;
                 let id = log::add(&dir, entry)?;
+                crate::learn::sync::best_effort_feature_log(&dir, err);
                 if let Some(path) = outside_cwd(&dir.join(log::FILE)) {
                     writeln!(
                         err,
