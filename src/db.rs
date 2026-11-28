@@ -1172,12 +1172,7 @@ impl Db {
             .optional()?)
     }
 
-    pub fn close_proposal(
-        &self,
-        id: i64,
-        status: &str,
-        note: Option<&str>,
-    ) -> Result<()> {
+    pub fn close_proposal(&self, id: i64, status: &str, note: Option<&str>) -> Result<()> {
         self.conn.execute(
             "UPDATE proposals SET status = ?2, resolved_at = ?3, resolution_note = ?4 WHERE id = ?1",
             params![id, status, clock::now_rfc3339(), note],
@@ -1568,11 +1563,9 @@ mod tests {
         }
         let gate_before: (i64, String) = {
             let conn = Connection::open(&path).unwrap();
-            conn.query_row(
-                "SELECT red, cmd FROM gates WHERE run_id = 'r3'",
-                [],
-                |r| Ok((r.get::<_, i64>(0)?, r.get(1)?)),
-            )
+            conn.query_row("SELECT red, cmd FROM gates WHERE run_id = 'r3'", [], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get(1)?))
+            })
             .unwrap()
         };
         let db = Db::open(&path).unwrap();
@@ -1591,12 +1584,7 @@ mod tests {
                 gates[0].failure_class.as_deref(),
                 gates[0].failure_sig.as_deref()
             ),
-            (
-                gate_before.0 != 0,
-                gate_before.1.as_str(),
-                None,
-                None
-            )
+            (gate_before.0 != 0, gate_before.1.as_str(), None, None)
         );
         let runs: i64 = db
             .conn()
