@@ -41,3 +41,32 @@ Nothing in this run argued for loosening a gate tier. The classifier and scar SQ
 ## Score
 
 4/5 — second opinion paid for itself on the high-severity scar detector bug; local review should have caught the SQL shape without nine passes.
+
+## Numbers
+
+<!-- factory:numbers -->
+| role | workers | own | subagents | weighted | minutes | turns |
+|---|---:|---:|---:|---:|---:|---:|
+| build | 5 | 4944590 | — | 4944590 | 47 | — |
+| fix | 1 | 28182 | — | 28182 | 3 | — |
+| checkpoint | 3 | 686373 | — | 686373 | 7 | — |
+| polish | 1 | 584367 | — | 584367 | 6 | — |
+| total | 10 | 6243513 | — | 6243513 | 62 | — |
+
+Knobs: build cursor:composer-2.5 user/default · fix cursor:composer-2.5 user/default · checkpoint cursor:composer-2.5 user/default · polish cursor:composer-2.5 user/default · budget 30000000 default · lanes 4 · factory 0.20.0 · cursor 2026.11.22-e9042b2
+
+Hypothesis: none
+
+quality: gate_red 1 · worker_gate_red 0 · fix_commits 1 · ci_red_rounds 0 · ci_reruns 0 · findings high=1 medium=14 low=18 fixed=11 parked=9 · decisions 0 decide 0 blocks 1
+
+Pack (build): slice 9555 · prd_sections 21114 · log 913 · outline 9351 · lookup 1115 · contract 3810 · autonomy 10282 · lane_env 200 · inner_loop 191 · total 56531 · start_context —
+
+Compared with:
+
+| run | feature | weighted | slices | per slice | lines changed | per line | comment share | id hits |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| 032-20261128-063d (this run) | 032 | 6243513 | 5 | 1248703 | 5476 | 1140 | 0.1% | 0 |
+| 031-20261127-a312 | 031 | 5228400 | 4 | 1307100 | 2748 | 1903 | 0.0% | 0 |
+| 030-20261127-4dbf | 030 | 9266309 | 5 | 1853262 | 3582 | 2587 | 0.5% | 0 |
+| 029-20261127-4c0a | 029 | 4454535 | 4 | 1113634 | 2815 | 1582 | 1.0% | 2 |
+<!-- /factory:numbers -->
