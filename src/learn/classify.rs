@@ -168,7 +168,7 @@ mod tests {
     #[test]
     fn secrets_and_volatile_tokens_are_stripped_from_sig() {
         let (c, sig) = classify_gate_failure(
-            b"error[E0308]: bad at src/main.rs:12:34 sha abcdef0123456 /tmp/foo123",
+            b"error[E0308]: bad at lib entry 12:34 sha abcdef0123456 /tmp/foo123",
             &[],
             false,
         );

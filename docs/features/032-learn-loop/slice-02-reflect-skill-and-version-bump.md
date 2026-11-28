@@ -4,6 +4,8 @@
 **Created**: 2026-11-28
 
 **Progress**: _(written as it lands — what was built, the gate numbers, what a review caught)_
+- cp-1/FR-6/fr-6-tests.txt
+- cp-1/FR-6/cockpit-plugin-test.txt
 
 **Slice**: Adds the attended `/reflect` skill (`skills/reflect/SKILL.md`) enforcing the 3-scope separation, 4-tier fix hierarchy, empirical-only challenges, due-proposal subtraction-first workflow, and zero-fatigue cadence; wires it into the embedded skills bundle (`src/skills.rs`), repo symlinks, docs, and bumps crate + `mods/cockpit` version to `0.21.0` with a refreshed `skills/bundle.lock`.
 

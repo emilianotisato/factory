@@ -4,6 +4,8 @@
 **Created**: 2026-11-28
 
 **Progress**: _(written as it lands — what was built, the gate numbers, what a review caught)_
+- cp-1/FR-2/fr-2-tests.txt
+- cp-1/FR-2/mutation.txt
 
 **Slice**: Upgrades `factory.db` from schema v3 to v4 with the 4 new tables (`findings`, `log_entries`, `retro_steps`, `proposals`), `gates.failure_class`/`failure_sig`, and all DB CRUD helpers needed by downstream slices; adds the deterministic gate failure classifier (`src/learn/classify.rs`) wired into live/cached checkpoint gates and worker gates; and wires polish's optional `<run_dir>/findings.jsonl` output through `Pack::for_polish`, `assets/contract-polish.md`, and `src/closeout.rs`. Leaves Cursor parsing/sync to Slice 03, scar detection to Slice 04, proposal CLI evaluation to Slice 05, and `/reflect` to Slice 02.
 
