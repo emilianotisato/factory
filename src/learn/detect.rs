@@ -214,6 +214,7 @@ fn load_blocks(db: &Db) -> Result<Vec<BlockRec>> {
         ))
     })?;
     let mut out = Vec::new();
+    let mut seen = HashSet::new();
     for row in rows.flatten() {
         let (run_id, _kind, payload, repo) = row;
         let Ok(v) = serde_json::from_str::<Value>(&payload) else {
@@ -238,6 +239,9 @@ fn load_blocks(db: &Db) -> Result<Vec<BlockRec>> {
         }
         let key = normalize_block_key(question);
         if key.is_empty() {
+            continue;
+        }
+        if !seen.insert((run_id.clone(), block_id.clone())) {
             continue;
         }
         out.push(BlockRec {
@@ -288,7 +292,7 @@ fn detect_block_scars(db: &Db) -> Result<Vec<Scar>> {
     let blocks = load_blocks(db)?;
     let answers = load_answers(db)?;
     let mut scars = Vec::new();
-    let mut rubber_keys: HashSet<(String, String)> = HashSet::new();
+    let mut rubber_keys: HashSet<(String, String, String)> = HashSet::new();
 
     // Per-repo pass
     let mut by_repo_key: HashMap<(String, String), Vec<&BlockRec>> = HashMap::new();
@@ -299,21 +303,25 @@ fn detect_block_scars(db: &Db) -> Result<Vec<Scar>> {
             .push(b);
     }
     for ((repo, key), group) in &by_repo_key {
-        if let Some(scar) = rubber_stamp_scar("project", key, vec![repo.clone()], group, &answers) {
-            rubber_keys.insert(("project".into(), key.clone()));
+        let scoped = format!("{repo}:{key}");
+        if let Some(scar) =
+            rubber_stamp_scar("project", &scoped, vec![repo.clone()], group, &answers)
+        {
+            rubber_keys.insert(("project".into(), repo.clone(), key.clone()));
             scars.push(scar);
         }
     }
     for ((repo, key), group) in &by_repo_key {
-        if rubber_keys.contains(&("project".into(), key.clone())) {
+        if rubber_keys.contains(&("project".into(), repo.clone(), key.clone())) {
             continue;
         }
         if group.len() >= 3 {
+            let scoped = format!("{repo}:{key}");
             let refs: Vec<String> = group.iter().map(|b| b.run_id.clone()).collect();
             scars.push(make_scar(
                 "block_repeat",
                 "project",
-                key,
+                &scoped,
                 vec![repo.clone()],
                 &format!("Repeated block: {key}"),
                 &format!("{} blocks with the same normalized key", group.len()),
@@ -337,12 +345,12 @@ fn detect_block_scars(db: &Db) -> Result<Vec<Scar>> {
         }
         let repo_list: Vec<String> = repos.into_iter().map(str::to_string).collect();
         if let Some(scar) = rubber_stamp_scar("factory", key, repo_list.clone(), group, &answers) {
-            rubber_keys.insert(("factory".into(), key.clone()));
+            rubber_keys.insert(("factory".into(), String::new(), key.clone()));
             scars.push(scar);
         }
     }
     for (key, group) in &by_key {
-        if rubber_keys.contains(&("factory".into(), key.clone())) {
+        if rubber_keys.contains(&("factory".into(), String::new(), key.clone())) {
             continue;
         }
         let repos: BTreeSet<&str> = group.iter().map(|b| b.repo.as_str()).collect();
@@ -449,7 +457,7 @@ fn detect_gate_red_rate(db: &Db) -> Result<Vec<Scar>> {
                     &format!("rate:{repo}"),
                     vec![repo.clone()],
                     "High checkpoint gate red rate",
-                    &format!("{reds}/{} red ({rate:.0}%)", live.len()),
+                    &format!("{reds}/{} red ({:.0}%)", live.len(), rate * 100.0),
                     reds as u64,
                     refs,
                     "guardrail",
@@ -742,7 +750,7 @@ fn detect_review_signal(db: &Db) -> Result<Vec<Scar>> {
         }
     }
 
-    let decide_sql = "SELECT repo, entry_id, verdict FROM log_entries WHERE kind = 'decision' AND ref_id IS NOT NULL";
+    let decide_sql = "SELECT repo, entry_id, verdict FROM log_entries WHERE kind = 'review' AND ref_id IS NOT NULL AND verdict IS NOT NULL";
     let mut dstmt = db.conn().prepare(decide_sql)?;
     let reviewed: Vec<(String, String, String)> = dstmt
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
@@ -767,7 +775,7 @@ fn detect_review_signal(db: &Db) -> Result<Vec<Scar>> {
                 &format!("kept:{repo}"),
                 vec![repo.clone()],
                 "Silent rubber-stamping on decide entries",
-                &format!("{kept}/{n} kept ({rate:.0}%)"),
+                &format!("{kept}/{n} kept ({:.0}%)", rate * 100.0),
                 n as u64,
                 refs,
                 "config",

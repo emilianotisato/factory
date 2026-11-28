@@ -72,3 +72,6 @@
 - `FR-3`: run `learn_sync_is_idempotent_backfills_log_retro_gates_and_live_hooks_never_fail`.
 
 **Acceptance:** checkpoint transcript shows all three tests green.
+
+**Code-review fixes (2026-11-28).**
+- `factory learn sync --repo` resolves through `canonical_repo_root` so lineage rows align with `runs.repo` keys.

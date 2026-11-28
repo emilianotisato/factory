@@ -62,7 +62,7 @@ For each accepted challenge, **structured choices**, recommendation first. Try t
 1. **Deterministic guardrail** — `/gate`, `factory leaks`, `/harness`, or driver code that fails on violation
 2. **Config / structural knob** — `docs/project.toml`, lane or CI config
 3. **Architectural refactor challenge** — `factory docs idea add` targeting a scar-backed hotspot (project scope) or a focused PRD later
-4. **Prose rule (dead last)** — only when tiers 1–3 cannot enforce it; **always** pair with `factory learn propose --tier prose --window 5` as the mandatory kill switch
+4. **Prose rule (dead last)** — only when tiers 1–3 cannot enforce it; **always** pair with a tracked kill switch, e.g. `factory learn propose --scope project --tier prose --title "…" --invariant prose_rule:{name} --window 5` (use the scar's `suggested_invariant` when it is prose-tier)
 
 **Conventions scars** promote recurring standing principles into `docs/decisions.md` in heading-anchor format: `## {Short name}`, then **Chose**, **Over**, **Because**, **Applies when**. No numbered headings in new entries. Old numbered anchors stay as `<a id="…"></a>` lines when migrating — never introduce a numbered prefix in headings.
 

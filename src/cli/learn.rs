@@ -289,12 +289,10 @@ fn scope_filter(args: &LearnArgs) -> Result<Option<PathBuf>> {
         return Ok(None);
     }
     if let Some(r) = &args.repo {
-        return Ok(Some(std::path::absolute(r).map_err(|e| {
-            crate::Error::Msg(format!("absolute {}: {e}", r.display()))
-        })?));
+        return Ok(Some(crate::learn::canonical_repo_root(r)?));
     }
     if let Ok(root) = paths::repo_root(Path::new(".")) {
-        return Ok(Some(std::path::absolute(&root).unwrap_or(root)));
+        return Ok(Some(crate::learn::canonical_repo_root(&root)?));
     }
     Ok(None)
 }
@@ -318,7 +316,5 @@ fn repos_for_scan(db: &Db, scope_repo: Option<&Path>, all_repos: bool) -> Result
         return Ok(set.into_iter().collect());
     }
     let p = scope_repo.unwrap();
-    Ok(vec![std::path::absolute(p).map_err(|e| {
-        crate::Error::Msg(format!("absolute {}: {e}", p.display()))
-    })?])
+    Ok(vec![crate::learn::canonical_repo_root(p)?])
 }

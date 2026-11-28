@@ -1174,7 +1174,7 @@ impl Db {
 
     pub fn close_proposal(&self, id: i64, status: &str, note: Option<&str>) -> Result<()> {
         self.conn.execute(
-            "UPDATE proposals SET status = ?2, resolved_at = ?3, resolution_note = ?4 WHERE id = ?1",
+            "UPDATE proposals SET status = ?2, resolved_at = ?3, resolution_note = ?4 WHERE id = ?1 AND status = 'active'",
             params![id, status, clock::now_rfc3339(), note],
         )?;
         Ok(())

@@ -70,3 +70,6 @@
 - `FR-6`: run `cargo test --test skills_bundle --test init --test cockpit_mod` (including `reflect_skill_carries_guardrails_scopes_hierarchy_and_utc_date`).
 
 **Acceptance:** checkpoint transcript shows all three test suites and `claude plugin validate/test mods/cockpit` green at `0.21.0`.
+
+**Code-review fixes (2026-11-28).**
+- `/reflect` prose tier documents the full `factory learn propose` flags and valid tier names; `skills/bundle.lock` hash refreshed.

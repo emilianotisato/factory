@@ -5,7 +5,8 @@ use regex::Regex;
 use crate::excerpt;
 use crate::live::redact::tokens;
 
-static TIMEOUT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)timed out|timeout").unwrap());
+static TIMEOUT: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)\btimed out\b|\btimeout\b").unwrap());
 static ENV: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"(?i)No such file or directory|command not found|could not connect|Connection refused|ECONNREFUSED|permission denied|vendor/.*missing|Cannot find module",
@@ -13,7 +14,10 @@ static ENV: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap()
 });
 static LINT: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)clippy|rustfmt|\bfmt\b|eslint|pint|rubocop|ruff|biome|prettier|leaks").unwrap()
+    Regex::new(
+        r"(?i)clippy|rustfmt|cargo fmt|\bfmt::|eslint|pint|rubocop|ruff|biome|prettier|leaks",
+    )
+    .unwrap()
 });
 static TYPES: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
@@ -24,10 +28,10 @@ static TYPES: LazyLock<Regex> = LazyLock::new(|| {
 static BROWSER: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)Browser|Playwright|Dusk|playwright|browser").unwrap());
 static TEST: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)FAIL|test result: FAILED|AssertionError|Expected .* to").unwrap()
+    Regex::new(r"(?i)test result: FAILED|AssertionError|Expected .* to|\bFAIL\s+\S").unwrap()
 });
 static OOM_TEXT: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)memory cap|Killed|Out of memory").unwrap());
+    LazyLock::new(|| Regex::new(r"(?i)\bmemory cap\b|\bKilled\b|\bOut of memory\b").unwrap());
 static TIER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^=== \d+\.").unwrap());
 
 static SHA: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b[0-9a-f]{7,}\b").unwrap());
@@ -48,13 +52,13 @@ pub fn classify_gate_failure(
 }
 
 fn pick_class(lines: &[excerpt::Line], oom: bool) -> String {
-    if oom || lines.iter().any(|l| l.hit && OOM_TEXT.is_match(&l.text)) {
+    if oom || excerpt_matches(lines, &OOM_TEXT) {
         return "oom".into();
     }
-    if line_match(lines, &TIMEOUT) {
+    if excerpt_matches(lines, &TIMEOUT) {
         return "timeout".into();
     }
-    if line_match(lines, &ENV) {
+    if excerpt_matches(lines, &ENV) {
         return "env".into();
     }
     if line_match(lines, &LINT) {
@@ -76,6 +80,10 @@ fn line_match(lines: &[excerpt::Line], re: &Regex) -> bool {
     lines
         .iter()
         .any(|l| (l.hit || TIER.is_match(&l.text)) && re.is_match(&l.text))
+}
+
+fn excerpt_matches(lines: &[excerpt::Line], re: &Regex) -> bool {
+    lines.iter().any(|l| re.is_match(&l.text))
 }
 
 fn failure_sig(bytes: &[u8], lines: &[excerpt::Line]) -> String {

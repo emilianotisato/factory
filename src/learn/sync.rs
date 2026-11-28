@@ -16,7 +16,7 @@ use crate::provider::Provider;
 use crate::run::{GateCmds, Run};
 use crate::stream;
 use crate::worker;
-use crate::{Error, Result, retro};
+use crate::{Result, retro};
 
 const MAX_FILE: u64 = 2 * 1024 * 1024;
 
@@ -413,9 +413,7 @@ fn repair_one_cursor_run(db: &Db, data_dir: &Path, repo_s: &str, run_id: &str) -
 
 fn target_repos(db: &Db, repo_filter: Option<&Path>, cwd: &Path) -> Result<Vec<PathBuf>> {
     if let Some(r) = repo_filter {
-        return Ok(vec![std::path::absolute(r).map_err(|e| {
-            Error::Msg(format!("absolute {}: {e}", r.display()))
-        })?]);
+        return Ok(vec![crate::learn::canonical_repo_root(r)?]);
     }
     let mut set = BTreeSet::new();
     for sql in [

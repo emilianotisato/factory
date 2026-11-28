@@ -1612,7 +1612,9 @@ fn spawned_before_answer(events: &[Event], n: u32) -> HashSet<String> {
 }
 
 fn gate_failure(repo: &Path, log: &Path, oom: bool) -> (Option<String>, Option<String>) {
-    let bytes = fs::read(log).unwrap_or_default();
+    let bytes = crate::live::gate::read_log(log)
+        .map(|r| r.text)
+        .unwrap_or_else(|| fs::read(log).unwrap_or_default());
     if bytes.is_empty() {
         return (None, None);
     }

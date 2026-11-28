@@ -60,3 +60,9 @@
 - `FR-4`: run `learn_detects_scoped_scars_enforces_cap_and_is_silent_when_clean`.
 
 **Acceptance:** checkpoint transcript shows the test green.
+
+**Code-review fixes (2026-11-28).**
+- `review_signal` rubber-stamping queried impossible `decision`+`verdict` rows — now reads `review` entries with verdicts.
+- Per-repo block scars keyed by `repo:key` so one repo's rubber-stamp no longer suppresses another's repeats; duplicate block events deduped by `(run_id, block_id)`.
+- Gate red and kept-rate detail strings show human percentages; `--repo` resolved through `canonical_repo_root` for detect/sync scope.
+- Gate failure classifier tightened (OOM/env on full excerpt, safer test/lint patterns).

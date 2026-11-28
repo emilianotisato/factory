@@ -251,6 +251,7 @@ fn polish(
             return Ok(Some(Outcome::Stopped));
         }
         let packs = scheduler::packs_dir(run.dir());
+        let _ = fs::remove_file(run.dir().join(FINDINGS_FILE));
         let pack = Pack::for_polish(
             docs,
             board,
@@ -355,8 +356,8 @@ fn polish(
                     session_id: session_id.clone(),
                 })?;
             }
-            ingest_findings_jsonl(run)?;
         }
+        ingest_findings_jsonl(run)?;
         // Land before settling: a driver killed between the two leaves the worker to the resume, not to a second polish.
         match land_here(run, board, &Closer::Polish, lane, row_id, out)? {
             Ok(_) => {}

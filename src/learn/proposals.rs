@@ -403,16 +403,10 @@ pub fn repo_for_scope(scope: &str, repo_flag: Option<&Path>, cwd: &Path) -> Resu
         "factory" => Ok(None),
         "project" | "conventions" => {
             let root = match repo_flag {
-                Some(p) => std::path::absolute(p)
-                    .map_err(|e| Error::Msg(format!("absolute {}: {e}", p.display())))?,
-                None => crate::paths::repo_root(cwd)?,
+                Some(p) => crate::learn::canonical_repo_root(p)?,
+                None => crate::learn::canonical_repo_root(cwd)?,
             };
-            Ok(Some(
-                root.canonicalize()
-                    .unwrap_or(root)
-                    .to_string_lossy()
-                    .into_owned(),
-            ))
+            Ok(Some(root.to_string_lossy().into_owned()))
         }
         _ => unreachable!(),
     }

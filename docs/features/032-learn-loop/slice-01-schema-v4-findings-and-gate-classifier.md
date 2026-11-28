@@ -82,3 +82,6 @@
 - `FR-2`: run `schema_v4_captures_polish_findings_and_gate_failure_signatures`, `a_version_2_store_gains_retros_and_reports_the_same`, and `opening_the_store_twice_applies_the_schema_once` (confirm `schema_version == 4`, 11 tables, `failure_class == "types"`, 2 ingested findings from mixed valid+torn JSONL).
 
 **Acceptance:** checkpoint transcript shows all three tests passing under the full gate (`cargo test` + `claude plugin validate/test`).
+
+**Code-review fixes (2026-11-28).**
+- Live gate classification uses the same tail-capped log read as other gate paths; closeout removes stale `findings.jsonl` before a polish retry and ingests structured findings even when the return block omits `FINDINGS`.

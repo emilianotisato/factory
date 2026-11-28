@@ -69,3 +69,7 @@
 - `FR-5`: run `learn_proposals_evaluate_binary_invariants_and_prose_kill_switch`.
 
 **Acceptance:** final checkpoint transcript shows all FR-1..FR-6 automated proof rows green under the full gate.
+
+**Code-review fixes (2026-11-28).**
+- `close_proposal` updates only `active` rows so concurrent closes cannot overwrite a settled proposal.
+- `repo_for_scope` walks to the git toplevel before canonicalizing, matching `runs.repo` keys.
