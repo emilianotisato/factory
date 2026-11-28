@@ -21,13 +21,41 @@ fn learn(fx: &Fixture, args: &[&str]) -> Output {
 }
 
 fn seed_run(db: &Db, id: &str, repo: &str) {
+    seed_run_at(db, id, repo, "2026-11-28T00:00:00Z");
+}
+
+fn seed_run_at(db: &Db, id: &str, repo: &str, started_at: &str) {
     db.conn()
         .execute(
             "INSERT INTO runs (id, repo, feature, branch, started_at, finished_at, phase, budget_weighted_tokens)
-             VALUES (?1, ?2, '001', NULL, '2026-11-28T00:00:00Z', '2026-11-28T01:00:00Z', 'finished', 1000000)",
-            params![id, repo],
+             VALUES (?1, ?2, '001', NULL, ?3, '2026-11-28T01:00:00Z', 'finished', 1000000)",
+            params![id, repo, started_at],
         )
         .unwrap();
+}
+
+fn ts_after(created: &str, secs: u64) -> String {
+    let base = factory::clock::from_rfc3339(created).expect("proposal created_at");
+    factory::clock::rfc3339(base + secs)
+}
+
+fn red_gate(db: &Db, run_id: &str, class: &str) {
+    db.insert_gate(&GateInsert {
+        run_id,
+        source: "driver",
+        kind: "checkpoint",
+        cmd: "gate",
+        red: true,
+        minutes: 1.0,
+        at: "2026-11-28T00:00:00Z",
+        worker_id: None,
+        cached: false,
+        checkpoint: Some(1),
+        attempt: Some(1),
+        failure_class: Some(class),
+        failure_sig: None,
+    })
+    .unwrap();
 }
 
 fn block_event(question: &str, block_id: &str) -> String {
@@ -393,4 +421,291 @@ fn repo_eq_paths(a: &str, b: &str) -> bool {
         (Some(x), Some(y)) => x == y,
         _ => a == b,
     }
+}
+
+#[test]
+fn learn_proposals_evaluate_binary_invariants_and_prose_kill_switch() {
+    let fx = Fixture::new("learn-proposals");
+    let repo = fx.path().canonicalize().unwrap();
+    let repo_s = repo.to_string_lossy().to_string();
+    let db = Db::open(&data_dir(&fx).join("factory.db")).unwrap();
+
+    seed_run_at(&db, "pre-1", &repo_s, "2026-11-28T00:00:00Z");
+    seed_run_at(&db, "pre-2", &repo_s, "2026-11-28T00:00:01Z");
+    red_gate(&db, "pre-1", "test");
+    red_gate(&db, "pre-1", "test");
+    red_gate(&db, "pre-2", "test");
+
+    let bad = learn(
+        &fx,
+        &[
+            "propose",
+            "--scope",
+            "nope",
+            "--tier",
+            "guardrail",
+            "--title",
+            "x",
+            "--invariant",
+            "gate_red_class:test",
+            "--repo",
+            repo.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(bad.status.code(), Some(1));
+
+    let bad_inv = learn(
+        &fx,
+        &[
+            "propose",
+            "--scope",
+            "project",
+            "--tier",
+            "guardrail",
+            "--title",
+            "x",
+            "--invariant",
+            "nope:bad",
+            "--repo",
+            repo.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(bad_inv.status.code(), Some(1));
+
+    let propose = learn(
+        &fx,
+        &[
+            "propose",
+            "--scope",
+            "project",
+            "--tier",
+            "guardrail",
+            "--title",
+            "fix test",
+            "--invariant",
+            "gate_red_class:test",
+            "--repo",
+            repo.to_str().unwrap(),
+        ],
+    );
+    assert!(propose.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&propose.stdout).trim(),
+        "proposal #1"
+    );
+    let row = db.proposal(1).unwrap().unwrap();
+    assert_eq!(row.baseline_runs, 2);
+    assert_eq!(row.baseline_hits, 3);
+
+    let prose = learn(
+        &fx,
+        &[
+            "propose",
+            "--scope",
+            "project",
+            "--tier",
+            "prose",
+            "--title",
+            "styling note",
+            "--invariant",
+            "custom:rule-a",
+            "--repo",
+            repo.to_str().unwrap(),
+        ],
+    );
+    assert!(prose.status.success());
+
+    assert!(
+        learn(
+            &fx,
+            &[
+                "propose",
+                "--scope",
+                "project",
+                "--tier",
+                "guardrail",
+                "--title",
+                "overturn track",
+                "--invariant",
+                "overturn_class:overturn",
+                "--repo",
+                repo.to_str().unwrap(),
+            ],
+        )
+        .status
+        .success()
+    );
+
+    assert!(
+        learn(
+            &fx,
+            &[
+                "propose",
+                "--scope",
+                "project",
+                "--tier",
+                "guardrail",
+                "--title",
+                "retro track",
+                "--invariant",
+                "retro_tune_step:Inner loop",
+                "--repo",
+                repo.to_str().unwrap(),
+            ],
+        )
+        .status
+        .success()
+    );
+
+    let fail_prop = learn(
+        &fx,
+        &[
+            "propose",
+            "--scope",
+            "project",
+            "--tier",
+            "guardrail",
+            "--title",
+            "fail track",
+            "--invariant",
+            "gate_red_class:failonly",
+            "--repo",
+            repo.to_str().unwrap(),
+        ],
+    );
+    assert!(fail_prop.status.success());
+    let fail_id = db
+        .proposals(Some("active"))
+        .unwrap()
+        .into_iter()
+        .find(|p| p.title == "fail track")
+        .unwrap()
+        .id;
+    let fail_created = db.proposal(fail_id).unwrap().unwrap().created_at.clone();
+    seed_run_at(&db, "fail-only", &repo_s, &ts_after(&fail_created, 1));
+    db.insert_gate(&GateInsert {
+        run_id: "fail-only",
+        source: "driver",
+        kind: "checkpoint",
+        cmd: "gate",
+        red: true,
+        minutes: 1.0,
+        at: "2026-11-28T00:00:00Z",
+        worker_id: None,
+        cached: false,
+        checkpoint: Some(1),
+        attempt: Some(1),
+        failure_class: Some("failonly"),
+        failure_sig: None,
+    })
+    .unwrap();
+    let fail_early = learn(&fx, &["check", "--json"]);
+    let fail_vec: Vec<Value> = serde_json::from_slice(&fail_early.stdout).unwrap();
+    let early = fail_vec
+        .iter()
+        .find(|p| p["title"] == "fail track")
+        .expect("fail proposal");
+    assert_eq!(early["verdict"], "fail_now");
+    assert_eq!(early["hits_since"], 1);
+    assert_eq!(early["elapsed_runs"], 1);
+
+    let created = db.proposal(1).unwrap().unwrap().created_at.clone();
+    for i in 0..5 {
+        seed_run_at(
+            &db,
+            &format!("clean-{i}"),
+            &repo_s,
+            &ts_after(&created, i as u64 + 1),
+        );
+    }
+
+    let overturn_created = db.proposal(3).unwrap().unwrap().created_at.clone();
+    let review_ts = ts_after(&overturn_created, 2);
+    db.replace_feature_log_entries(
+        &repo_s,
+        "001",
+        &[
+            LogEntryRow {
+                repo: repo_s.clone(),
+                feature: "001".into(),
+                entry_id: "dec-1".into(),
+                kind: "decision".into(),
+                ts: overturn_created.clone(),
+                slice: None,
+                phase: Some("ship".into()),
+                flag: None,
+                ref_id: None,
+                verdict: None,
+                title: "overturn anchor".into(),
+                body: String::new(),
+            },
+            LogEntryRow {
+                repo: repo_s.clone(),
+                feature: "001".into(),
+                entry_id: "rev-post".into(),
+                kind: "review".into(),
+                ts: review_ts,
+                slice: None,
+                phase: None,
+                flag: None,
+                ref_id: Some("dec-1".into()),
+                verdict: Some("changed".into()),
+                title: "review note".into(),
+                body: String::new(),
+            },
+        ],
+    )
+    .unwrap();
+
+    db.replace_feature_retro_steps(
+        &repo_s,
+        "001",
+        &[RetroStepRow {
+            repo: repo_s.clone(),
+            feature: "001".into(),
+            step: "Inner loop".into(),
+            verdict: "tune".into(),
+            cost: "1".into(),
+            caught: "x".into(),
+        }],
+    )
+    .unwrap();
+
+    let check = learn(&fx, &["check", "--json"]);
+    assert!(check.status.success());
+    let due: Vec<Value> = serde_json::from_slice(&check.stdout).unwrap();
+    let guard = due
+        .iter()
+        .find(|p| p["id"] == 1)
+        .expect("guardrail proposal");
+    assert_eq!(guard["verdict"], "pass_due");
+    assert_eq!(guard["hits_since"], 0);
+    let prose_row = due
+        .iter()
+        .find(|p| p["tier"] == "prose")
+        .expect("prose proposal");
+    assert_eq!(prose_row["verdict"], "prose_review_due");
+
+    let overturn = due.iter().find(|p| p["title"] == "overturn track").unwrap();
+    assert!(overturn["hits_since"].as_i64().unwrap() >= 1);
+
+    let retro = due.iter().find(|p| p["title"] == "retro track").unwrap();
+    assert!(retro["hits_since"].as_i64().unwrap() >= 1);
+
+    let close = learn(
+        &fx,
+        &["close", "2", "--status", "pruned", "--note", "removed rule"],
+    );
+    assert!(close.status.success());
+    assert_eq!(db.proposal(2).unwrap().unwrap().status, "pruned");
+
+    let after_check = learn(&fx, &["check", "--json"]);
+    let after: Vec<Value> = serde_json::from_slice(&after_check.stdout).unwrap();
+    assert!(after.iter().all(|p| p["id"] != 2));
+
+    let default = learn(&fx, &["--no-sync", "--json"]);
+    let dv: Value = serde_json::from_slice(&default.stdout).unwrap();
+    let dp = dv["due_proposals"].as_array().unwrap();
+    assert!(dp.iter().all(|p| p["id"].as_i64() != Some(2)));
+    assert!(!dp.is_empty());
 }

@@ -2,17 +2,17 @@ use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use clap::{Args, Subcommand};
-use serde::Serialize;
-use serde_json::Value;
-
+use crate::Error;
 use crate::Result;
 use crate::db::Db;
 use crate::error::{io, json};
 use crate::learn::detect::{self, Scar, UnharvestedRepo};
+use crate::learn::proposals::{self, EvaluatedProposal};
 use crate::learn::sync::{self, SyncSummary};
 use crate::paths;
 use crate::run::Run;
+use clap::{Args, Subcommand};
+use serde::Serialize;
 
 #[derive(Args, Debug, Clone)]
 pub struct LearnArgs {
@@ -38,12 +38,48 @@ pub enum LearnVerb {
         #[arg(long)]
         json: bool,
     },
+    Propose {
+        #[arg(long)]
+        scope: String,
+        #[arg(long)]
+        tier: String,
+        #[arg(long)]
+        title: String,
+        #[arg(long = "invariant", value_name = "KIND:TARGET")]
+        invariant: String,
+        #[arg(long, default_value_t = 5)]
+        window: i64,
+        #[arg(long, value_name = "PATH")]
+        repo: Option<PathBuf>,
+        #[arg(long, value_name = "ID")]
+        scar: Option<String>,
+        #[arg(long, value_name = "REF")]
+        artifact: Option<String>,
+    },
+    Proposals {
+        #[arg(long)]
+        all: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    Check {
+        #[arg(long)]
+        json: bool,
+    },
+    Close {
+        #[arg(value_name = "ID")]
+        id: i64,
+        #[arg(long)]
+        status: String,
+        #[arg(long)]
+        note: Option<String>,
+    },
 }
 
 #[derive(Serialize)]
 struct LearnJson {
     sync: Option<SyncSummary>,
-    due_proposals: Vec<Value>,
+    due_proposals: Vec<EvaluatedProposal>,
     scars: Vec<Scar>,
     unharvested_shipped: Vec<UnharvestedRepo>,
 }
@@ -54,6 +90,36 @@ pub fn learn(args: &LearnArgs, out: &mut dyn Write) -> Result<i32> {
             repo,
             json: as_json,
         }) => return run_sync(repo.as_deref(), as_json, out),
+        Some(LearnVerb::Propose {
+            scope,
+            tier,
+            title,
+            invariant,
+            window,
+            repo,
+            scar,
+            artifact,
+        }) => {
+            return run_propose(
+                proposals::ProposeInput {
+                    scope,
+                    tier,
+                    title,
+                    invariant,
+                    window_runs: *window,
+                    repo: None,
+                    scar_id: scar.as_deref(),
+                    artifact_ref: artifact.as_deref(),
+                },
+                repo.as_deref(),
+                out,
+            );
+        }
+        Some(LearnVerb::Proposals { all, json }) => return run_proposals(*all, *json, out),
+        Some(LearnVerb::Check { json }) => return run_check(*json, out),
+        Some(LearnVerb::Close { id, status, note }) => {
+            return run_close(*id, status, note.as_deref(), out);
+        }
         None => {}
     }
     run_default(args, out)
@@ -82,6 +148,93 @@ fn run_sync(repo: Option<&Path>, as_json: &bool, out: &mut dyn Write) -> Result<
     Ok(0)
 }
 
+fn user_error(e: Error) -> Result<i32> {
+    Err(e)
+}
+
+fn run_propose(
+    mut input: proposals::ProposeInput<'_>,
+    repo_flag: Option<&Path>,
+    out: &mut dyn Write,
+) -> Result<i32> {
+    let db = Db::open(&Run::db_path(&paths::data_dir()))?;
+    input.repo = match proposals::repo_for_scope(input.scope, repo_flag, Path::new(".")) {
+        Ok(r) => r,
+        Err(e) => return user_error(e),
+    };
+    let id = match proposals::propose(&db, &input) {
+        Ok(id) => id,
+        Err(e) => return user_error(e),
+    };
+    writeln!(out, "proposal #{id}").map_err(io("stdout"))?;
+    Ok(0)
+}
+
+fn run_proposals(all: bool, as_json: bool, out: &mut dyn Write) -> Result<i32> {
+    let db = Db::open(&Run::db_path(&paths::data_dir()))?;
+    let rows = proposals::list_evaluated(&db, all)?;
+    if as_json {
+        let line = serde_json::to_string(&rows).map_err(json("serialize proposals"))?;
+        writeln!(out, "{line}").map_err(io("stdout"))?;
+    } else {
+        for p in &rows {
+            writeln!(
+                out,
+                "#{id} {scope} {tier} {:?} {elapsed}/{window} hits={hits} {verdict}",
+                p.title,
+                id = p.id,
+                scope = p.scope,
+                tier = p.tier,
+                elapsed = p.elapsed_runs,
+                window = p.window_runs,
+                hits = p.hits_since,
+                verdict = p.verdict,
+            )
+            .map_err(io("stdout"))?;
+        }
+    }
+    Ok(0)
+}
+
+fn run_check(as_json: bool, out: &mut dyn Write) -> Result<i32> {
+    let db = Db::open(&Run::db_path(&paths::data_dir()))?;
+    let due = proposals::check_due(&db)?;
+    if as_json {
+        let line = serde_json::to_string(&due).map_err(json("serialize learn check"))?;
+        writeln!(out, "{line}").map_err(io("stdout"))?;
+    } else if due.is_empty() {
+        writeln!(out, "no proposals due").map_err(io("stdout"))?;
+    } else {
+        for p in &due {
+            writeln!(
+                out,
+                "#{id} {scope} {tier} {:?} {elapsed}/{window} hits={hits} {verdict}",
+                p.title,
+                id = p.id,
+                scope = p.scope,
+                tier = p.tier,
+                elapsed = p.elapsed_runs,
+                window = p.window_runs,
+                hits = p.hits_since,
+                verdict = p.verdict,
+            )
+            .map_err(io("stdout"))?;
+        }
+    }
+    Ok(0)
+}
+
+fn run_close(id: i64, status: &str, note: Option<&str>, out: &mut dyn Write) -> Result<i32> {
+    let db = Db::open(&Run::db_path(&paths::data_dir()))?;
+    match proposals::close(&db, id, status, note) {
+        Ok(()) => {
+            writeln!(out, "closed proposal #{id}").map_err(io("stdout"))?;
+            Ok(0)
+        }
+        Err(e) => user_error(e),
+    }
+}
+
 fn run_default(args: &LearnArgs, out: &mut dyn Write) -> Result<i32> {
     let db = Db::open(&Run::db_path(&paths::data_dir()))?;
     let sync_summary = if args.no_sync {
@@ -93,14 +246,14 @@ fn run_default(args: &LearnArgs, out: &mut dyn Write) -> Result<i32> {
     let scope_repo = scope_filter(args)?;
     let scars = detect::detect(&db, scope_repo.as_deref(), args.all_repos)?;
     let capped = detect::rank_and_cap(scars, args.all);
-    let due_proposals: Vec<Value> = Vec::new();
+    let due_proposals = proposals::check_due(&db)?;
     let repos = repos_for_scan(&db, scope_repo.as_deref(), args.all_repos)?;
     let unharvested = detect::unharvested_shipped(&repos);
 
     if args.json {
         let body = LearnJson {
             sync: sync_summary,
-            due_proposals,
+            due_proposals: due_proposals.clone(),
             scars: capped.clone(),
             unharvested_shipped: unharvested,
         };
@@ -109,6 +262,21 @@ fn run_default(args: &LearnArgs, out: &mut dyn Write) -> Result<i32> {
     } else if capped.is_empty() && due_proposals.is_empty() {
         writeln!(out, "no signals above threshold").map_err(io("stdout"))?;
     } else {
+        for p in &due_proposals {
+            writeln!(
+                out,
+                "proposal #{id} {scope} {tier} {:?} {elapsed}/{window} hits={hits} {verdict}",
+                p.title,
+                id = p.id,
+                scope = p.scope,
+                tier = p.tier,
+                elapsed = p.elapsed_runs,
+                window = p.window_runs,
+                hits = p.hits_since,
+                verdict = p.verdict,
+            )
+            .map_err(io("stdout"))?;
+        }
         for s in &capped {
             writeln!(out, "{} [{}] {}", s.detector, s.scope, s.title).map_err(io("stdout"))?;
         }
