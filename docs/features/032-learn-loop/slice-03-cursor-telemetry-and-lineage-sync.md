@@ -3,7 +3,7 @@
 **Source**: [`prd.md`](prd.md) → §2, §3, §5, §10, §12, §13. **Depends on**: Slice 01 *(uses schema v4 tables `log_entries`, `retro_steps`, `gates.failure_class/failure_sig`, `delete_worker_tool_calls`, `src/learn/classify.rs`, and `src/closeout.rs`)*
 **Created**: 2026-11-28
 
-**Progress**: _(written as it lands — what was built, the gate numbers, what a review caught)_
+**Progress**: cp-2/FR-3/gate-transcript.txt
 
 **Slice**: Fixes `Norm::cursor` (`src/stream.rs`) so Cursor tool calls pick `*ToolCall`/`function` keys instead of alphabetical metadata `"completedAtMs"` and count distinct assistant turns; implements `factory learn sync` (`src/learn/sync.rs`, `src/cli/learn.rs`, `src/main.rs`) to idempotently backfill `log.jsonl`, `retro.md` `Cost vs catch` tables, historical red gate logs, and Cursor-only `CompletedAtMs` runs (never touching Claude workers' `sub_*` columns); and wires best-effort live sync hooks into `factory docs log add` and closeout ship. Leaves scar detectors to Slice 04 and `proposals` CLI to Slice 05.
 

@@ -3,7 +3,7 @@
 **Source**: [`prd.md`](prd.md) → §2, §6, §10, §12, §13. **Depends on**: Slice 03 *(extends `src/learn/mod.rs` and `src/cli/learn.rs` and invokes `learn::sync::sync` on default `factory learn`)*
 **Created**: 2026-11-28
 
-**Progress**: _(written as it lands — what was built, the gate numbers, what a review caught)_
+**Progress**: cp-2/FR-4.1/gate-transcript.txt
 
 **Slice**: Implements all 7 deterministic empirical scar detectors (`src/learn/detect.rs`), the exact ranking formula and 3-scar anti-fatigue cap (printing `no signals above threshold` when clean), `unharvested_shipped` count reporting, and wires default `factory learn [--repo] [--all-repos] [--all] [--no-sync] [--json]` in `src/cli/learn.rs`. Leaves `proposals` evaluation and `due_proposals` population to Slice 05.
 
