@@ -353,7 +353,18 @@ No `OPEN-n`. All design forks were settled with the owner on 2026-11-28:
 
 ## 11. Slices
 
-_(Not sliced yet. Run `/slice` once agreed.)_
+Five vertical slices with zero overlapping write files across concurrent lanes (checkpoints every 2 done slices, `checkpoint_every = 2`, plus final):
+
+- **Slice 01 — Schema v4, gate failure classifier and polish findings capture (`FR-2`, deps: —, spine):** bumps `SCHEMA_VERSION` to 4 with all four new tables (`findings`, `log_entries`, `retro_steps`, `proposals`), `gates.failure_class/failure_sig`, and all DB CRUD helpers; adds `src/learn/classify.rs` wired into live/cached checkpoint and worker gates; and wires polish `<run_dir>/findings.jsonl` through `Pack::for_polish`, `assets/contract-polish.md`, and `src/closeout.rs`. Built first as the schema spine so slices 03–05 never collide on `src/db.rs`.
+- **Slice 02 — Bundled `/reflect` skill and `0.21.0` version bump (`FR-6`, deps: —, parallel with 01):** creates `skills/reflect/SKILL.md` with all 12 pinned passages, registers `reflect` in `src/skills.rs`, repo symlinks, and docs, bumps `Cargo.toml` and `mods/cockpit` to `0.21.0`, and regenerates `skills/bundle.lock`. Zero file overlap with Slice 01.
+- **▲ Checkpoint 1** (after 01, 02): proves `FR-2` and `FR-6` under the full gate (`cargo test` + cockpit mod validation/tests).
+- **Slice 03 — Cursor stream telemetry fix and idempotent lineage sync (`FR-1`, `FR-3`, deps: 01):** fixes `Norm::cursor` key selection and `model_call_id` turn counting in `src/stream.rs`; implements `factory learn sync` (idempotent `log.jsonl` + `retro.md` + historical red gate backfill + Cursor-only `CompletedAtMs` repair preserving Claude `sub_*` columns); wires best-effort live sync hooks in `docs log add` and `closeout::ship`.
+- **Slice 04 — Deterministic empirical scar detectors and `factory learn` CLI (`FR-4`, deps: 03):** implements all 7 scar detectors, exact ranking formula, 3-scar anti-fatigue cap, `unharvested_shipped`, and default `factory learn` CLI flags/JSON.
+- **▲ Checkpoint 2** (after 03, 04): proves `FR-1`, `FR-3`, and `FR-4` under the full gate.
+- **Slice 05 — Tracked `proposals` table, binary invariants and prose kill switch (`FR-5`, deps: 04):** implements `src/learn/proposals.rs` and `factory learn propose|proposals|check|close` with exact SQL joins for all 7 invariant kinds, baseline snapshotting, immediate `fail_now`, `prose_review_due` kill switch, and surfacing `due_proposals` in default `factory learn`.
+- **▲ Checkpoint 3 (final)** (after 05): proves `FR-5` and all automated QA rows under the full gate.
+
+Workflow: one branch (`feat/learn-loop`), one PR, one commit per slice, Prove rows driven at checkpoints. `qa-guide.md` holds the single Human QA row (running `factory learn --all-repos` and `/reflect` on your live `~/.local/share/factory/factory.db`).
 
 ## 12. Non-goals
 
