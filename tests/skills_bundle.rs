@@ -659,3 +659,24 @@ fn harvest_upstream_post_names_the_hash_flag() {
         "stale no-trailing-slash caveat must be gone"
     );
 }
+
+#[test]
+fn reflect_skill_carries_guardrails_scopes_hierarchy_and_utc_date() {
+    let text = fs::read_to_string(root().join("skills/reflect/SKILL.md")).unwrap();
+    for needle in [
+        "../_shared/models.md",
+        "../_shared/stale-tooling.md",
+        "the UTC date, `date -u +%F`",
+        "factory learn --json",
+        "factory learn propose",
+        "factory learn close",
+        "factory upstream post <draft> --hash <hash>",
+        "1. **Deterministic guardrail**",
+        "4. **Prose rule (dead last)**",
+        "**Scope A (`project`)**",
+        "**Scope B (`conventions`)**",
+        "**Scope C (`factory`)**",
+    ] {
+        assert_unique_passage("reflect/SKILL.md", &text, needle);
+    }
+}

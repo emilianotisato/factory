@@ -1,0 +1,1 @@
+{"kind":"note","ts":"2026-11-28T20:06:48Z","slice":2,"title":"init.rs bundle counts track FILES not NAMES loop alone","body":"init.rs hardcodes manifest file/link counts in three assertions; slice-02 file list omitted it but full inner-loop cargo test -q requires 23→24 files and 11→12 links when adding reflect.\n"}
