@@ -631,6 +631,11 @@ fn gate_once(
     let at = clock::now_rfc3339();
     let fits = |h: &Entry| !h.red || trust_red;
     if let Some(hit) = cache.get(&key).filter(|h| fits(h)).cloned() {
+        let failure = if hit.red {
+            gate_failure(&run.state().repo, &run.dir().join(&hit.log), false)
+        } else {
+            (None, None)
+        };
         run.db().insert_gate(&GateInsert {
             run_id: run.id().as_str(),
             source: "driver",
@@ -643,6 +648,8 @@ fn gate_once(
             cached: true,
             checkpoint: Some(n),
             attempt: Some(attempt),
+            failure_class: failure.0.as_deref(),
+            failure_sig: failure.1.as_deref(),
         })?;
         run.emit(EventKind::GateCached {
             n,
@@ -750,6 +757,11 @@ fn gate_once(
             .and_then(|mut f| f.write_all(msg.as_bytes()));
         oom_cap = Some(cap.clone());
     }
+    let failure = if red {
+        gate_failure(&run.state().repo, &log, oom_cap.is_some())
+    } else {
+        (None, None)
+    };
     run.db().insert_gate(&GateInsert {
         run_id: run.id().as_str(),
         source: "driver",
@@ -762,6 +774,8 @@ fn gate_once(
         cached: false,
         checkpoint: Some(n),
         attempt: Some(attempt),
+        failure_class: failure.0.as_deref(),
+        failure_sig: failure.1.as_deref(),
     })?;
     cache.put(
         &key,
@@ -1595,6 +1609,20 @@ fn spawned_before_answer(events: &[Event], n: u32) -> HashSet<String> {
             _ => None,
         })
         .collect()
+}
+
+fn gate_failure(repo: &Path, log: &Path, oom: bool) -> (Option<String>, Option<String>) {
+    let bytes = fs::read(log).unwrap_or_default();
+    if bytes.is_empty() {
+        return (None, None);
+    }
+    let patterns = project::load(repo)
+        .ok()
+        .flatten()
+        .map(|p| p.failure_patterns())
+        .unwrap_or_default();
+    let (class, sig) = crate::learn::classify::classify_gate_failure(&bytes, &patterns, oom);
+    (Some(class), Some(sig))
 }
 
 /// The first line the excerpt matched in a gate log, if it matched any.

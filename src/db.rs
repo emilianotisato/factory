@@ -8,7 +8,7 @@ use crate::run::RunState;
 use crate::stream::{Findings, Summary};
 use crate::{Result, clock};
 
-pub const SCHEMA_VERSION: i64 = 3;
+pub const SCHEMA_VERSION: i64 = 4;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS schema_version (
@@ -109,10 +109,70 @@ CREATE TABLE IF NOT EXISTS retros (
   written_at        TEXT    NOT NULL,
   PRIMARY KEY (repo, feature)
 );
+CREATE TABLE IF NOT EXISTS findings (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  run_id      TEXT NOT NULL REFERENCES runs(id),
+  repo        TEXT NOT NULL,
+  feature     TEXT NOT NULL,
+  severity    TEXT NOT NULL,
+  source      TEXT NOT NULL,
+  category    TEXT NOT NULL,
+  file        TEXT,
+  disposition TEXT NOT NULL,
+  summary     TEXT NOT NULL,
+  created_at  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_findings_repo_cat ON findings (repo, category, disposition);
+CREATE INDEX IF NOT EXISTS idx_findings_run ON findings (run_id);
+CREATE TABLE IF NOT EXISTS log_entries (
+  repo     TEXT NOT NULL,
+  feature  TEXT NOT NULL,
+  entry_id TEXT NOT NULL,
+  kind     TEXT NOT NULL,
+  ts       TEXT NOT NULL,
+  slice    INTEGER,
+  phase    TEXT,
+  flag     TEXT,
+  ref_id   TEXT,
+  verdict  TEXT,
+  title    TEXT NOT NULL,
+  body     TEXT NOT NULL,
+  PRIMARY KEY (repo, feature, entry_id)
+);
+CREATE INDEX IF NOT EXISTS idx_log_entries_repo_kind ON log_entries (repo, kind, verdict);
+CREATE TABLE IF NOT EXISTS retro_steps (
+  repo    TEXT NOT NULL,
+  feature TEXT NOT NULL,
+  step    TEXT NOT NULL,
+  verdict TEXT NOT NULL,
+  cost    TEXT NOT NULL,
+  caught  TEXT NOT NULL,
+  PRIMARY KEY (repo, feature, step)
+);
+CREATE INDEX IF NOT EXISTS idx_retro_steps_step_verdict ON retro_steps (step, verdict);
+CREATE TABLE IF NOT EXISTS proposals (
+  id               INTEGER PRIMARY KEY AUTOINCREMENT,
+  repo             TEXT,
+  scope            TEXT NOT NULL,
+  tier             TEXT NOT NULL,
+  title            TEXT NOT NULL,
+  scar_id          TEXT,
+  invariant_kind   TEXT NOT NULL,
+  invariant_target TEXT NOT NULL,
+  window_runs      INTEGER NOT NULL,
+  baseline_runs    INTEGER NOT NULL,
+  baseline_hits    INTEGER NOT NULL,
+  status           TEXT NOT NULL,
+  artifact_ref     TEXT,
+  created_at       TEXT NOT NULL,
+  resolved_at      TEXT,
+  resolution_note  TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_proposals_status ON proposals (status, repo);
 ";
 
 /// SQLite's `ALTER TABLE ADD COLUMN` has no `IF NOT EXISTS`; each is guarded by the live column list.
-const COLUMNS: [(&str, &str, &str); 33] = [
+const COLUMNS: [(&str, &str, &str); 35] = [
     ("workers", "commit_sha", "TEXT"),
     ("workers", "checkpoint", "INTEGER"),
     ("gates", "cached", "INTEGER NOT NULL DEFAULT 0"),
@@ -146,6 +206,8 @@ const COLUMNS: [(&str, &str, &str); 33] = [
     ("runs", "nonblank_lines", "INTEGER"),
     ("runs", "id_hits", "INTEGER"),
     ("workers", "provider", "TEXT"),
+    ("gates", "failure_class", "TEXT"),
+    ("gates", "failure_sig", "TEXT"),
 ];
 
 pub const RETRO_COLUMNS: [&str; 19] = [
@@ -304,6 +366,8 @@ pub struct GateInsert<'a> {
     pub cached: bool,
     pub checkpoint: Option<u32>,
     pub attempt: Option<u32>,
+    pub failure_class: Option<&'a str>,
+    pub failure_sig: Option<&'a str>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -320,6 +384,98 @@ pub struct GateRow {
     pub cached: bool,
     pub checkpoint: Option<u32>,
     pub attempt: Option<u32>,
+    pub failure_class: Option<String>,
+    pub failure_sig: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FindingInsert {
+    pub repo: String,
+    pub feature: String,
+    pub severity: String,
+    pub source: String,
+    pub category: String,
+    pub file: Option<String>,
+    pub disposition: String,
+    pub summary: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FindingRow {
+    pub id: i64,
+    pub run_id: String,
+    pub repo: String,
+    pub feature: String,
+    pub severity: String,
+    pub source: String,
+    pub category: String,
+    pub file: Option<String>,
+    pub disposition: String,
+    pub summary: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LogEntryRow {
+    pub repo: String,
+    pub feature: String,
+    pub entry_id: String,
+    pub kind: String,
+    pub ts: String,
+    pub slice: Option<i64>,
+    pub phase: Option<String>,
+    pub flag: Option<String>,
+    pub ref_id: Option<String>,
+    pub verdict: Option<String>,
+    pub title: String,
+    pub body: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RetroStepRow {
+    pub repo: String,
+    pub feature: String,
+    pub step: String,
+    pub verdict: String,
+    pub cost: String,
+    pub caught: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProposalInsert {
+    pub repo: Option<String>,
+    pub scope: String,
+    pub tier: String,
+    pub title: String,
+    pub scar_id: Option<String>,
+    pub invariant_kind: String,
+    pub invariant_target: String,
+    pub window_runs: i64,
+    pub baseline_runs: i64,
+    pub baseline_hits: i64,
+    pub status: String,
+    pub artifact_ref: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProposalRow {
+    pub id: i64,
+    pub repo: Option<String>,
+    pub scope: String,
+    pub tier: String,
+    pub title: String,
+    pub scar_id: Option<String>,
+    pub invariant_kind: String,
+    pub invariant_target: String,
+    pub window_runs: i64,
+    pub baseline_runs: i64,
+    pub baseline_hits: i64,
+    pub status: String,
+    pub artifact_ref: Option<String>,
+    pub created_at: String,
+    pub resolved_at: Option<String>,
+    pub resolution_note: Option<String>,
 }
 
 /// `repo` is the canonical root, the string `runs.repo` holds.
@@ -768,8 +924,9 @@ impl Db {
 
     pub fn insert_gate(&self, g: &GateInsert) -> Result<i64> {
         self.conn.execute(
-            "INSERT INTO gates (run_id, source, kind, cmd, red, minutes, at, worker_id, cached, checkpoint, attempt)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            "INSERT INTO gates (run_id, source, kind, cmd, red, minutes, at, worker_id, cached, checkpoint, attempt,
+                                failure_class, failure_sig)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
             params![
                 g.run_id,
                 g.source,
@@ -782,14 +939,30 @@ impl Db {
                 g.cached as i64,
                 g.checkpoint.map(i64::from),
                 g.attempt.map(i64::from),
+                g.failure_class,
+                g.failure_sig,
             ],
         )?;
         Ok(self.conn.last_insert_rowid())
     }
 
+    pub fn update_gate_failure(
+        &self,
+        gate_id: i64,
+        failure_class: &str,
+        failure_sig: &str,
+    ) -> Result<()> {
+        self.conn.execute(
+            "UPDATE gates SET failure_class = ?2, failure_sig = ?3 WHERE id = ?1",
+            params![gate_id, failure_class, failure_sig],
+        )?;
+        Ok(())
+    }
+
     pub fn gates(&self, run_id: &str) -> Result<Vec<GateRow>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, run_id, source, kind, cmd, red, minutes, at, worker_id, cached, checkpoint, attempt
+            "SELECT id, run_id, source, kind, cmd, red, minutes, at, worker_id, cached, checkpoint, attempt,
+                    failure_class, failure_sig
              FROM gates WHERE run_id = ?1 ORDER BY id",
         )?;
         let rows = stmt.query_map([run_id], |r| {
@@ -806,9 +979,210 @@ impl Db {
                 cached: r.get::<_, i64>(9)? != 0,
                 checkpoint: r.get::<_, Option<i64>>(10)?.map(|n| n as u32),
                 attempt: r.get::<_, Option<i64>>(11)?.map(|n| n as u32),
+                failure_class: r.get(12)?,
+                failure_sig: r.get(13)?,
             })
         })?;
         Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    pub fn delete_worker_tool_calls(&self, worker_id: i64) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM tool_calls WHERE worker_id = ?1", [worker_id])?;
+        Ok(())
+    }
+
+    pub fn replace_run_findings(&self, run_id: &str, rows: &[FindingInsert]) -> Result<()> {
+        let ts = clock::now_rfc3339();
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute("DELETE FROM findings WHERE run_id = ?1", [run_id])?;
+        {
+            let mut stmt = tx.prepare(
+                "INSERT INTO findings (run_id, repo, feature, severity, source, category, file, disposition, summary, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            )?;
+            for row in rows {
+                stmt.execute(params![
+                    run_id,
+                    row.repo,
+                    row.feature,
+                    row.severity,
+                    row.source,
+                    row.category,
+                    row.file,
+                    row.disposition,
+                    row.summary,
+                    ts,
+                ])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn findings_for_run(&self, run_id: &str) -> Result<Vec<FindingRow>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, run_id, repo, feature, severity, source, category, file, disposition, summary, created_at
+             FROM findings WHERE run_id = ?1 ORDER BY id",
+        )?;
+        let rows = stmt.query_map([run_id], |r| {
+            Ok(FindingRow {
+                id: r.get(0)?,
+                run_id: r.get(1)?,
+                repo: r.get(2)?,
+                feature: r.get(3)?,
+                severity: r.get(4)?,
+                source: r.get(5)?,
+                category: r.get(6)?,
+                file: r.get(7)?,
+                disposition: r.get(8)?,
+                summary: r.get(9)?,
+                created_at: r.get(10)?,
+            })
+        })?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    pub fn replace_feature_log_entries(
+        &self,
+        repo: &str,
+        feature: &str,
+        rows: &[LogEntryRow],
+    ) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
+            "DELETE FROM log_entries WHERE repo = ?1 AND feature = ?2",
+            params![repo, feature],
+        )?;
+        {
+            let mut stmt = tx.prepare(
+                "INSERT INTO log_entries (repo, feature, entry_id, kind, ts, slice, phase, flag, ref_id, verdict, title, body)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            )?;
+            for row in rows {
+                stmt.execute(params![
+                    row.repo,
+                    row.feature,
+                    row.entry_id,
+                    row.kind,
+                    row.ts,
+                    row.slice,
+                    row.phase,
+                    row.flag,
+                    row.ref_id,
+                    row.verdict,
+                    row.title,
+                    row.body,
+                ])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn replace_feature_retro_steps(
+        &self,
+        repo: &str,
+        feature: &str,
+        rows: &[RetroStepRow],
+    ) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
+            "DELETE FROM retro_steps WHERE repo = ?1 AND feature = ?2",
+            params![repo, feature],
+        )?;
+        {
+            let mut stmt = tx.prepare(
+                "INSERT INTO retro_steps (repo, feature, step, verdict, cost, caught)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            )?;
+            for row in rows {
+                stmt.execute(params![
+                    row.repo,
+                    row.feature,
+                    row.step,
+                    row.verdict,
+                    row.cost,
+                    row.caught,
+                ])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn insert_proposal(&self, row: &ProposalInsert) -> Result<i64> {
+        self.conn.execute(
+            "INSERT INTO proposals (repo, scope, tier, title, scar_id, invariant_kind, invariant_target,
+                                    window_runs, baseline_runs, baseline_hits, status, artifact_ref, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+            params![
+                row.repo,
+                row.scope,
+                row.tier,
+                row.title,
+                row.scar_id,
+                row.invariant_kind,
+                row.invariant_target,
+                row.window_runs,
+                row.baseline_runs,
+                row.baseline_hits,
+                row.status,
+                row.artifact_ref,
+                row.created_at,
+            ],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    pub fn proposals(&self, status: Option<&str>) -> Result<Vec<ProposalRow>> {
+        let sql = match status {
+            Some(_) => {
+                "SELECT id, repo, scope, tier, title, scar_id, invariant_kind, invariant_target,
+                        window_runs, baseline_runs, baseline_hits, status, artifact_ref, created_at,
+                        resolved_at, resolution_note
+                 FROM proposals WHERE status = ?1 ORDER BY id"
+            }
+            None => {
+                "SELECT id, repo, scope, tier, title, scar_id, invariant_kind, invariant_target,
+                        window_runs, baseline_runs, baseline_hits, status, artifact_ref, created_at,
+                        resolved_at, resolution_note
+                 FROM proposals ORDER BY id"
+            }
+        };
+        let mut stmt = self.conn.prepare(sql)?;
+        let rows = match status {
+            Some(s) => stmt.query_map([s], proposal_from_row)?,
+            None => stmt.query_map([], proposal_from_row)?,
+        };
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    pub fn proposal(&self, id: i64) -> Result<Option<ProposalRow>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id, repo, scope, tier, title, scar_id, invariant_kind, invariant_target,
+                        window_runs, baseline_runs, baseline_hits, status, artifact_ref, created_at,
+                        resolved_at, resolution_note
+                 FROM proposals WHERE id = ?1",
+                [id],
+                proposal_from_row,
+            )
+            .optional()?)
+    }
+
+    pub fn close_proposal(
+        &self,
+        id: i64,
+        status: &str,
+        note: Option<&str>,
+    ) -> Result<()> {
+        self.conn.execute(
+            "UPDATE proposals SET status = ?2, resolved_at = ?3, resolution_note = ?4 WHERE id = ?1",
+            params![id, status, clock::now_rfc3339(), note],
+        )?;
+        Ok(())
     }
 
     pub fn insert_tool_calls(&self, rows: &[ToolCallInsert]) -> Result<()> {
@@ -979,6 +1353,27 @@ impl Db {
     }
 }
 
+fn proposal_from_row(r: &rusqlite::Row) -> rusqlite::Result<ProposalRow> {
+    Ok(ProposalRow {
+        id: r.get(0)?,
+        repo: r.get(1)?,
+        scope: r.get(2)?,
+        tier: r.get(3)?,
+        title: r.get(4)?,
+        scar_id: r.get(5)?,
+        invariant_kind: r.get(6)?,
+        invariant_target: r.get(7)?,
+        window_runs: r.get(8)?,
+        baseline_runs: r.get(9)?,
+        baseline_hits: r.get(10)?,
+        status: r.get(11)?,
+        artifact_ref: r.get(12)?,
+        created_at: r.get(13)?,
+        resolved_at: r.get(14)?,
+        resolution_note: r.get(15)?,
+    })
+}
+
 /// Positional: both callers' `SELECT` lists share this column order.
 fn run_from_row(r: &rusqlite::Row) -> rusqlite::Result<RunRow> {
     Ok(RunRow {
@@ -1128,7 +1523,7 @@ mod tests {
             runs_row(&conn)
         };
         let db = Db::open(&path).unwrap();
-        assert_eq!(db.schema_version().unwrap(), 3);
+        assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
         assert!(db.tables().unwrap().contains(&"retros".to_string()));
         assert_eq!(runs_row(db.conn()), before);
         drop(db);
@@ -1144,14 +1539,70 @@ mod tests {
     fn migrate_body_runs_on_a_version_3_store() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("factory.db");
-        drop(Db::open(&path).unwrap());
-        let conn = Connection::open(&path).unwrap();
-        conn.execute_batch(schema_v2()).unwrap();
-        conn.execute(
-            "INSERT OR IGNORE INTO schema_version (version, applied_at) VALUES (2, 'now')",
-            [],
-        )
-        .unwrap();
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(schema_v2()).unwrap();
+            for (table, column, decl) in &COLUMNS[..33] {
+                let has: i64 = conn
+                    .query_row(
+                        "SELECT count(*) FROM pragma_table_info(?1) WHERE name = ?2",
+                        params![table, column],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                if has == 0 {
+                    conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {decl}"))
+                        .unwrap();
+                }
+            }
+            conn.execute_batch(
+                "INSERT INTO schema_version (version, applied_at) VALUES (1, 'then'), (2, 'later'), (3, 'v3');
+                 INSERT INTO runs (id, repo, feature, branch, started_at, finished_at, phase, budget_weighted_tokens)
+                   VALUES ('r3', '/repo', '001', 'feat/x', 'then', 'later', 'finished', 9);
+                 INSERT INTO workers (run_id, role, started_at, outcome)
+                   VALUES ('r3', 'build', 'then', 'done');
+                 INSERT INTO gates (run_id, source, kind, cmd, red, minutes, at, cached)
+                   VALUES ('r3', 'driver', 'checkpoint', './gate.sh', 0, 1.5, 'then', 0);",
+            )
+            .unwrap();
+        }
+        let gate_before: (i64, String) = {
+            let conn = Connection::open(&path).unwrap();
+            conn.query_row(
+                "SELECT red, cmd FROM gates WHERE run_id = 'r3'",
+                [],
+                |r| Ok((r.get::<_, i64>(0)?, r.get(1)?)),
+            )
+            .unwrap()
+        };
+        let db = Db::open(&path).unwrap();
+        assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
+        for table in ["findings", "log_entries", "retro_steps", "proposals"] {
+            assert!(db.tables().unwrap().contains(&table.to_string()), "{table}");
+        }
+        assert!(db.has_column("gates", "failure_class").unwrap());
+        assert!(db.has_column("gates", "failure_sig").unwrap());
+        let gates = db.gates("r3").unwrap();
+        assert_eq!(gates.len(), 1);
+        assert_eq!(
+            (
+                gates[0].red,
+                gates[0].cmd.as_str(),
+                gates[0].failure_class.as_deref(),
+                gates[0].failure_sig.as_deref()
+            ),
+            (
+                gate_before.0 != 0,
+                gate_before.1.as_str(),
+                None,
+                None
+            )
+        );
+        let runs: i64 = db
+            .conn()
+            .query_row("SELECT count(*) FROM runs", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(runs, 1);
     }
 
     fn retro_row(score: Option<i64>, numbers: bool) -> RetroRow {

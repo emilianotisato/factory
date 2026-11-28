@@ -1,7 +1,7 @@
 //! Every step is idempotent on re-entry; nothing here merges or marks the PR ready.
 use std::collections::{BTreeSet, HashSet};
 use std::fs;
-use std::io::Write;
+use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -12,7 +12,7 @@ use crate::cli::report::{self, Report};
 use crate::cli::run::load_preflight;
 use crate::commit;
 use crate::config::{self, CiMode, Config, ResolvedReview};
-use crate::db::RetroRow;
+use crate::db::{FindingInsert, RetroRow};
 use crate::docs::{Docs, Ship, Status};
 use crate::error::io;
 use crate::events::EventKind;
@@ -32,6 +32,7 @@ use crate::{Result, clock, collect, lanes, metrics, paths, retro};
 pub const PHASES: [&str; 3] = ["polish", "pr", "ci"];
 
 pub const PR_BODY_FILE: &str = "pr-body.md";
+pub const FINDINGS_FILE: &str = "findings.jsonl";
 pub const COLLECT_FILE: &str = "collect.md";
 
 pub const STAND_IN_RETRO: &str = "retro";
@@ -354,6 +355,7 @@ fn polish(
                     session_id: session_id.clone(),
                 })?;
             }
+            ingest_findings_jsonl(run)?;
         }
         // Land before settling: a driver killed between the two leaves the worker to the resume, not to a second polish.
         match land_here(run, board, &Closer::Polish, lane, row_id, out)? {
@@ -374,6 +376,86 @@ fn polish(
         settle(run, row_id, &session_id, &exit.summary, WorkerOutcome::Done)?;
         return Ok(None);
     }
+}
+
+fn ingest_findings_jsonl(run: &Run) -> Result<()> {
+    let path = run.dir().join(FINDINGS_FILE);
+    let meta = match fs::symlink_metadata(&path) {
+        Ok(m) => m,
+        Err(_) => return Ok(()),
+    };
+    if !meta.is_file() || meta.len() > 2 * 1024 * 1024 {
+        return Ok(());
+    }
+    let reader = std::io::BufReader::new(fs::File::open(path).map_err(io("open findings.jsonl"))?);
+    let repo = run.state().repo.to_string_lossy().into_owned();
+    let feature = run.state().feature.clone();
+    let mut rows = Vec::new();
+    for line in reader.lines() {
+        let Ok(line) = line else { continue };
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        if let Some(row) = parse_finding_line(&v, &repo, &feature) {
+            rows.push(row);
+        }
+    }
+    run.db().replace_run_findings(run.id().as_str(), &rows)
+}
+
+fn parse_finding_line(v: &serde_json::Value, repo: &str, feature: &str) -> Option<FindingInsert> {
+    let severity = normalize_token(v.get("severity")?, &["high", "medium", "low"])?;
+    let source = normalize_token(
+        v.get("source")?,
+        &[
+            "local",
+            "security",
+            "ux",
+            "second_opinion",
+            "leaks",
+            "other",
+        ],
+    )?;
+    let disposition = normalize_token(
+        v.get("disposition")?,
+        &["fixed", "parked", "ask", "rebutted"],
+    )?;
+    let summary = v.get("summary")?.as_str()?.trim();
+    if summary.is_empty() {
+        return None;
+    }
+    let category = v
+        .get("category")
+        .and_then(|c| c.as_str())
+        .map(str::trim)
+        .filter(|c| !c.is_empty())
+        .map(|c| c.to_ascii_lowercase())
+        .unwrap_or_else(|| "other".into());
+    let file = v
+        .get("file")
+        .and_then(|f| f.as_str())
+        .map(str::trim)
+        .filter(|f| !f.is_empty())
+        .map(str::to_owned);
+    Some(FindingInsert {
+        repo: repo.to_owned(),
+        feature: feature.to_owned(),
+        severity,
+        source,
+        category,
+        file,
+        disposition,
+        summary: summary.to_owned(),
+    })
+}
+
+fn normalize_token(v: &serde_json::Value, allowed: &[&str]) -> Option<String> {
+    let s = v.as_str()?.trim().to_ascii_lowercase();
+    allowed.contains(&s.as_str()).then_some(s)
 }
 
 /// The reviewer `config.toml` names now, since an answer may have set it after the driver read its config;

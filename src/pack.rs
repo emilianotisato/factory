@@ -723,10 +723,12 @@ impl Pack {
             .filter(|t| !t.is_empty())
             .unwrap_or_else(|| "(no commits listed)".to_string());
         let body_path = run_dir.join("pr-body.md");
+        let findings_path = run_dir.join("findings.jsonl");
         let contract = contract(CONTRACT_POLISH)
             .replace("{NNN}", &feature)
             .replace("{feature dir}", &board.dir)
-            .replace("{date}", &crate::docs::scaffold::today());
+            .replace("{date}", &crate::docs::scaffold::today())
+            .replace("{findings_path}", &findings_path.display().to_string());
         let files = vec![prd_rel.clone()];
 
         let branch = format!(

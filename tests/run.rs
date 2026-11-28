@@ -270,7 +270,11 @@ fn opening_the_store_twice_applies_the_schema_once() {
         b.tables().unwrap(),
         [
             "events",
+            "findings",
             "gates",
+            "log_entries",
+            "proposals",
+            "retro_steps",
             "retros",
             "runs",
             "schema_version",
