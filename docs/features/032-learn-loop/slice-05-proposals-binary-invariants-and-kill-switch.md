@@ -4,6 +4,17 @@
 **Created**: 2026-11-28
 
 **Progress**: _(written as it lands — what was built, the gate numbers, what a review caught)_
+- cp-3/FR-1/cursor-normalizer.txt
+- cp-3/FR-1/learn-sync-repair.txt
+- cp-3/FR-2/fr-2-tests.txt
+- cp-3/FR-3/fr-3-tests.txt
+- cp-3/FR-4.1/fr-4-tests.txt
+- cp-3/FR-5/fr-5-tests.txt
+- cp-3/FR-5/mutation.txt
+- cp-3/FR-5/mutation-red.txt
+- cp-3/FR-5/mutation-restored.txt
+- cp-3/FR-6/skills-and-init.txt
+- cp-3/FR-6/cockpit-mod.txt
 
 **Slice**: Implements the tracked `proposals` lifecycle (`src/learn/proposals.rs`) — `propose`, `proposals`, `check`, `close` — with exact SQL evaluation for all 7 binary pass/fail invariant kinds (`gate_red_class`, `block_class`, `finding_class`, `overturn_class`, `retro_tune_step`, `pack_section_over`, `custom`), baseline snapshotting, immediate `fail_now` falsification, `prose_review_due` kill switch, and surfacing due proposals at the top of default `factory learn`.
 

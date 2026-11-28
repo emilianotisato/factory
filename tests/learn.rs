@@ -628,7 +628,7 @@ fn learn_proposals_evaluate_binary_invariants_and_prose_kill_switch() {
             LogEntryRow {
                 repo: repo_s.clone(),
                 feature: "001".into(),
-                entry_id: "dec-1".into(),
+                entry_id: "overturn-anchor".into(),
                 kind: "decision".into(),
                 ts: overturn_created.clone(),
                 slice: None,
@@ -648,7 +648,7 @@ fn learn_proposals_evaluate_binary_invariants_and_prose_kill_switch() {
                 slice: None,
                 phase: None,
                 flag: None,
-                ref_id: Some("dec-1".into()),
+                ref_id: Some("overturn-anchor".into()),
                 verdict: Some("changed".into()),
                 title: "review note".into(),
                 body: String::new(),
