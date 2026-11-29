@@ -4,6 +4,7 @@
 **Created**: 2026-11-29
 
 **Progress**: Built plain-text scar formatting helpers (`repo_basename`, `repo_label`, `format_scar_lines`, `format_unharvested_line`) and wired them into `run_default` in `src/cli/learn.rs`, preserving exact `"no signals above threshold"` silence and `--json` output, with unit tests in `src/cli/learn.rs` and integration test `learn_plain_text_renders_scar_details_refs_and_unharvested_footer` in `tests/learn.rs`.
+- cp-1/FR-2/gate-transcript.txt
 - Inner loop: 2 runs, 1 red, ~1 min (caught: 3 unrelated `git push` fixture tests in `commit::tests` and `docs::preflight::tests` hit the worker `git` shim during full `cargo test -q`; targeted `cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test -q --lib cli::learn && cargo test -q --test learn` passed green in 3s; `factory leaks --all` had 0 hits in `src/cli/learn.rs` and `tests/learn.rs`).
 - Deliberate red (`learn_plain_text_renders_scar_details_refs_and_unharvested_footer`): reverted `run_default` plain-text rendering to the bare `detector [scope] title` line → failed with `assertion left == right failed` (`left: ["gate_red_rate [project] High checkpoint gate red rate"]`, `right` expecting repo basename, detail, tier/score, capped refs line, and unharvested footer); restored and verified green.
 - Deliberate deviations: none.

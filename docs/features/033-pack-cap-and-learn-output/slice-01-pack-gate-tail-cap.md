@@ -4,6 +4,7 @@
 **Created**: 2026-11-29
 
 **Progress**: Added `GATE_TAIL_MAX_CHARS`, `GATE_TAIL_MAX_LINE_CHARS`, and `tail_capped` in `src/pack.rs`, wired `Pack::for_fix`, `Pack::for_checkpoint`, and `Pack::for_ci_fix` to call it, and added 4 unit tests · 3 runs, 1 red (unrelated `commit`/`preflight` unit tests hit worker `git push` shim under unfiltered `cargo test`; targeted `pack::`, `fmt`, `clippy`, and `leaks` all green), 2 min · no deliberate deviations
+- cp-1/FR-1/gate-transcript.txt
 - `tail_capped_matches_tail_for_short_logs`: failed with empty-stub `tail_capped` (`left: ""` vs `right: "line 1\nline 2\nline 3"`).
 - `tail_capped_truncates_oversized_ascii_and_utf8_lines_safely`: failed with `tail`-only stub (`assertion failed: got.chars().count() < GATE_TAIL_MAX_CHARS`).
 - `tail_capped_caps_multiline_log_and_omits_earlier_lines`: failed with `tail`-only stub (`got 40199 chars`).
