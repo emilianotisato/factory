@@ -709,3 +709,137 @@ fn learn_proposals_evaluate_binary_invariants_and_prose_kill_switch() {
     assert!(dp.iter().all(|p| p["id"].as_i64() != Some(2)));
     assert!(!dp.is_empty());
 }
+
+#[test]
+fn learn_plain_text_renders_scar_details_refs_and_unharvested_footer() {
+    let fx = Fixture::new("learn-plain");
+    let repo_a = fx.path().canonicalize().unwrap();
+    let repo_a_s = repo_a.to_string_lossy().to_string();
+    let repo_a_name = repo_a.file_name().unwrap().to_string_lossy().to_string();
+    let tmp_b = tempfile::TempDir::new().unwrap();
+    let repo_b = tmp_b.path().canonicalize().unwrap();
+    let repo_b_s = repo_b.to_string_lossy().to_string();
+    let repo_b_name = repo_b.file_name().unwrap().to_string_lossy().to_string();
+
+    let shipped_a = repo_a.join("docs/features/001-shipped-a");
+    fs::create_dir_all(&shipped_a).unwrap();
+    fs::write(shipped_a.join("state.toml"), "status = \"shipped\"\n").unwrap();
+
+    for slug in ["001-shipped-b1", "002-shipped-b2"] {
+        let dir = repo_b.join("docs/features").join(slug);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("state.toml"), "status = \"shipped\"\n").unwrap();
+    }
+
+    let db = Db::open(&data_dir(&fx).join("factory.db")).unwrap();
+    seed_run(&db, "plain-clean-a", &repo_a_s);
+
+    let clean = learn(&fx, &["--repo", repo_a.to_str().unwrap(), "--no-sync"]);
+    assert!(clean.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&clean.stdout).trim(),
+        "no signals above threshold"
+    );
+
+    for i in 0..5 {
+        let run = format!("plain-gate-{i}");
+        seed_run(&db, &run, &repo_a_s);
+        red_gate(&db, &run, "test");
+    }
+
+    let scoped_plain = learn(&fx, &["--repo", repo_a.to_str().unwrap(), "--no-sync"]);
+    assert!(scoped_plain.status.success());
+    let plain_out = String::from_utf8_lossy(&scoped_plain.stdout);
+    let plain_lines: Vec<&str> = plain_out.lines().collect();
+
+    let scoped_json = learn(
+        &fx,
+        &["--repo", repo_a.to_str().unwrap(), "--no-sync", "--json"],
+    );
+    assert!(scoped_json.status.success());
+    let jv: Value = serde_json::from_slice(&scoped_json.stdout).unwrap();
+    assert!(jv.get("sync").is_some());
+    assert!(jv.get("due_proposals").is_some());
+    assert!(jv.get("scars").is_some());
+    assert!(jv.get("unharvested_shipped").is_some());
+
+    let scars = jv["scars"].as_array().unwrap();
+    assert_eq!(scars.len(), 1);
+    let scar = &scars[0];
+    assert!(scar.get("id").is_some());
+    assert!(scar.get("suggested_invariant").is_some());
+    assert_eq!(scar["evidence_count"].as_u64(), Some(5));
+    let expected_primary = format!(
+        "{} [{}] ({}) {} — {} (tier: {}, score: {})",
+        scar["detector"].as_str().unwrap(),
+        scar["scope"].as_str().unwrap(),
+        repo_a_name,
+        scar["title"].as_str().unwrap(),
+        scar["detail"].as_str().unwrap(),
+        scar["recommended_tier"].as_str().unwrap(),
+        scar["score"].as_u64().unwrap(),
+    );
+    let refs: Vec<&str> = scar["evidence_refs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert_eq!(refs.len(), 5);
+    let expected_refs = format!("  refs: {}, {}, {} (+2 more)", refs[0], refs[1], refs[2]);
+    let expected_footer = format!("unharvested shipped: 1 across 1 repo(s) — {repo_a_name} (1)");
+    assert_eq!(
+        plain_lines,
+        vec![expected_primary, expected_refs, expected_footer]
+    );
+
+    for (i, (repo, prefix)) in [(&repo_a_s, "multi-a"), (&repo_b_s, "multi-b")]
+        .iter()
+        .enumerate()
+    {
+        for j in 0..3 {
+            let run = format!("{prefix}-blk-{j}");
+            seed_run(&db, &run, repo);
+            let blk = format!("mblk-{i}-{j}");
+            db.insert_event(
+                &run,
+                i as u64 * 10 + j as u64,
+                "2026-11-28T00:00:00Z",
+                "checkpoint_blocked",
+                &block_event("unauthorized test change", &blk),
+            )
+            .unwrap();
+            db.insert_event(
+                &run,
+                100 + i as u64 * 10 + j as u64,
+                "2026-11-28T00:00:00Z",
+                "block_answered",
+                &answer_event(&blk, "allow"),
+            )
+            .unwrap();
+        }
+    }
+
+    let all_plain = learn(&fx, &["--all-repos", "--no-sync"]);
+    assert!(all_plain.status.success());
+    let all_out = String::from_utf8_lossy(&all_plain.stdout);
+    assert!(
+        all_out.contains("rubber_stamp_guard [factory] (2 repos) "),
+        "expected multi-repo label in:\n{all_out}"
+    );
+    let footer = all_out
+        .lines()
+        .find(|l| l.starts_with("unharvested shipped:"))
+        .expect("unharvested footer");
+    assert!(footer.contains("unharvested shipped: 3 across 2 repo(s)"));
+    let items = footer.split(" — ").nth(1).expect("footer items");
+    let first = items.split(", ").next().expect("first repo entry");
+    assert!(
+        first.contains("(2)"),
+        "expected highest unharvested count first, got first entry {first:?} in:\n{all_out}"
+    );
+    assert!(
+        footer.contains(&format!("{repo_b_name} (2), {repo_a_name} (1)")),
+        "expected count-descending repo order in:\n{all_out}"
+    );
+}

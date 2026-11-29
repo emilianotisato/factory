@@ -118,6 +118,8 @@ pub const OUTLINE_CAP: usize = 8000;
 pub const DEF_CAP: usize = 6000;
 
 pub const TAIL_LINES: usize = 200;
+pub const GATE_TAIL_MAX_CHARS: usize = 16_000;
+pub const GATE_TAIL_MAX_LINE_CHARS: usize = 400;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pack {
@@ -418,7 +420,13 @@ impl Pack {
                 gate_log.display(),
                 gate.trim(),
                 prefixed.trim(),
-                tail(&log_text, TAIL_LINES).trim_end()
+                tail_capped(
+                    &log_text,
+                    TAIL_LINES,
+                    GATE_TAIL_MAX_LINE_CHARS,
+                    GATE_TAIL_MAX_CHARS,
+                )
+                .trim_end()
             ),
             log_section(docs, board)?,
             format!("# Contract\n\n{}", contract.trim_end()),
@@ -650,7 +658,13 @@ impl Pack {
                 "# Gate transcript\n\n<!-- checkpoint {n}, {}: {} -->\n\n```\n{}\n```",
                 if cached { "cached green" } else { "green" },
                 gate_log.display(),
-                tail(&log_text, TAIL_LINES).trim_end()
+                tail_capped(
+                    &log_text,
+                    TAIL_LINES,
+                    GATE_TAIL_MAX_LINE_CHARS,
+                    GATE_TAIL_MAX_CHARS,
+                )
+                .trim_end()
             ),
             format!("# Leaks\n\n{}", leaks.trim_end()),
             format!("# Covered slices\n\n{}", slices.trim_end()),
@@ -836,7 +850,13 @@ impl Pack {
                      Failing check: `{check}`\nGate command: `{}`\nInner command: `{}`\n\n```\n{}\n```",
                 gate.trim(),
                 inner.trim(),
-                tail(log_text, TAIL_LINES).trim_end()
+                tail_capped(
+                    log_text,
+                    TAIL_LINES,
+                    GATE_TAIL_MAX_LINE_CHARS,
+                    GATE_TAIL_MAX_CHARS,
+                )
+                .trim_end()
             ),
             log_section(docs, board)?,
             format!("# Contract\n\n{}", contract.trim_end()),
@@ -869,6 +889,69 @@ pub fn tail(text: &str, n: usize) -> String {
     let lines: Vec<&str> = text.lines().collect();
     let skip = lines.len().saturating_sub(n);
     lines[skip..].join("\n")
+}
+
+fn truncate_line(line: &str, max_line_chars: usize) -> String {
+    let total = line.chars().count();
+    if total <= max_line_chars {
+        return line.to_string();
+    }
+    let end = line
+        .char_indices()
+        .nth(max_line_chars)
+        .map_or(line.len(), |(idx, _)| idx);
+    let omitted = total - max_line_chars;
+    format!("{}... [truncated {omitted} chars]", &line[..end])
+}
+
+fn omitted_notice(omitted: usize) -> String {
+    format!("... [{omitted} earlier lines omitted; see full log]")
+}
+
+pub fn tail_capped(
+    text: &str,
+    max_lines: usize,
+    max_line_chars: usize,
+    max_chars: usize,
+) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    let skip = lines.len().saturating_sub(max_lines);
+    let truncated: Vec<String> = lines[skip..]
+        .iter()
+        .map(|line| truncate_line(line, max_line_chars))
+        .collect();
+    let count = truncated.len();
+    if count == 0 {
+        return String::new();
+    }
+
+    let lens: Vec<usize> = truncated.iter().map(|line| line.chars().count()).collect();
+    let total_all: usize = lens.iter().sum::<usize>() + count - 1;
+    if total_all <= max_chars || count == 1 {
+        return truncated.join("\n");
+    }
+
+    let mut keep = 1;
+    let mut kept_chars = lens[count - 1];
+    for idx in (1..count - 1).rev() {
+        let next_keep = keep + 1;
+        let next_kept_chars = kept_chars + 1 + lens[idx];
+        let notice_chars = omitted_notice(count - next_keep).chars().count();
+        if notice_chars + 1 + next_kept_chars <= max_chars {
+            keep = next_keep;
+            kept_chars = next_kept_chars;
+        } else {
+            break;
+        }
+    }
+
+    let omitted = count - keep;
+    let mut out = omitted_notice(omitted);
+    for line in &truncated[count - keep..] {
+        out.push('\n');
+        out.push_str(line);
+    }
+    out
 }
 
 pub fn prove_section(slice_text: &str) -> &str {
@@ -2382,5 +2465,221 @@ mod tests {
             .unwrap(),
             Pack::for_ci_fix(&docs, &board, 1, 1, "test", "red\n", &packs, 1).unwrap(),
         ]
+    }
+
+    #[test]
+    fn tail_capped_matches_tail_for_short_logs() {
+        assert_eq!(
+            tail_capped(
+                "",
+                TAIL_LINES,
+                GATE_TAIL_MAX_LINE_CHARS,
+                GATE_TAIL_MAX_CHARS
+            ),
+            tail("", TAIL_LINES)
+        );
+        let short = "line 1\nline 2\nline 3\n";
+        assert_eq!(
+            tail_capped(
+                short,
+                TAIL_LINES,
+                GATE_TAIL_MAX_LINE_CHARS,
+                GATE_TAIL_MAX_CHARS
+            ),
+            tail(short, TAIL_LINES)
+        );
+        let many_short = (0..250)
+            .map(|i| format!("ok {i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(
+            tail_capped(
+                &many_short,
+                TAIL_LINES,
+                GATE_TAIL_MAX_LINE_CHARS,
+                GATE_TAIL_MAX_CHARS
+            ),
+            tail(&many_short, TAIL_LINES)
+        );
+    }
+
+    #[test]
+    fn tail_capped_truncates_oversized_ascii_and_utf8_lines_safely() {
+        let huge_json = format!("{{\"payload\":\"{}\"}}", "x".repeat(100_000));
+        let total_chars = huge_json.chars().count();
+        let got = tail_capped(
+            &huge_json,
+            TAIL_LINES,
+            GATE_TAIL_MAX_LINE_CHARS,
+            GATE_TAIL_MAX_CHARS,
+        );
+        let expected_omitted = total_chars - GATE_TAIL_MAX_LINE_CHARS;
+        assert!(got.chars().count() < GATE_TAIL_MAX_CHARS);
+        assert!(got.starts_with("{\"payload\":\"xxx"));
+        assert!(
+            got.ends_with(&format!("... [truncated {expected_omitted} chars]")),
+            "{got}"
+        );
+
+        let utf8_line = "é🎉".repeat(300);
+        let got_utf8 = tail_capped(
+            &utf8_line,
+            TAIL_LINES,
+            GATE_TAIL_MAX_LINE_CHARS,
+            GATE_TAIL_MAX_CHARS,
+        );
+        assert!(got_utf8.starts_with(&"é🎉".repeat(200)));
+        assert!(
+            got_utf8.ends_with("... [truncated 200 chars]"),
+            "{got_utf8}"
+        );
+    }
+
+    #[test]
+    fn tail_capped_caps_multiline_log_and_omits_earlier_lines() {
+        let log = (0..200)
+            .map(|i| format!("line-{i:03}-{}", "a".repeat(191)))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(log.len() >= 40_000);
+
+        let got = tail_capped(
+            &log,
+            TAIL_LINES,
+            GATE_TAIL_MAX_LINE_CHARS,
+            GATE_TAIL_MAX_CHARS,
+        );
+        assert!(
+            got.chars().count() <= GATE_TAIL_MAX_CHARS,
+            "got {} chars",
+            got.chars().count()
+        );
+        let mut lines = got.lines();
+        let notice = lines.next().unwrap();
+        let kept: Vec<&str> = lines.collect();
+        let omitted = 200 - kept.len();
+        assert!(omitted > 0);
+        assert_eq!(
+            notice,
+            format!("... [{omitted} earlier lines omitted; see full log]")
+        );
+        assert!(kept.last().unwrap().starts_with("line-199-"));
+        assert!(!got.contains("line-000-"));
+
+        let tiny = tail_capped("first\nsecond\nfinal-line", 10, 400, 5);
+        assert_eq!(
+            tiny,
+            "... [2 earlier lines omitted; see full log]\nfinal-line"
+        );
+        let tiny_single = tail_capped("only-line", 10, 400, 3);
+        assert_eq!(tiny_single, "only-line");
+    }
+
+    #[test]
+    fn gate_packs_cap_oversized_gate_logs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path();
+        let dir = "docs/features/001-x";
+        fs::create_dir_all(repo.join(dir)).unwrap();
+        fs::write(
+            repo.join("docs/project.toml"),
+            "[docs]\nframework = 3\ngate = \"./gate.sh\"\ninner = \"./gate.sh --inner\"\n",
+        )
+        .unwrap();
+        fs::write(
+            repo.join(dir).join("prd.md"),
+            "# Feature\n\n## 4. Rule\n\nbehavior\n",
+        )
+        .unwrap();
+        fs::write(repo.join(dir).join("work.md"), "# Work\n\n**Source**: §4\n").unwrap();
+        let docs = Docs::open(repo).unwrap();
+        let board = Status {
+            number: 1,
+            dir: dir.to_string(),
+            slices: vec![crate::docs::Slice {
+                number: 1,
+                file: "001-x/work.md".to_string(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let packs = repo.join("packs");
+
+        let single_line_log = format!("{{\"result\":\"{}\"}}\n", "z".repeat(100_000));
+        let single_path = repo.join("single.log");
+        fs::write(&single_path, &single_line_log).unwrap();
+
+        let cp_single = Pack::for_checkpoint(
+            &docs,
+            &board,
+            1,
+            &[1],
+            &single_path,
+            false,
+            "clean\n",
+            &packs,
+            1,
+            None,
+        )
+        .unwrap();
+        let fix_single = Pack::for_fix(&docs, &board, 1, 1, &single_path, &packs, 1).unwrap();
+        let ci_single =
+            Pack::for_ci_fix(&docs, &board, 1, 1, "test", &single_line_log, &packs, 1).unwrap();
+
+        for (pack, section_name) in [
+            (&cp_single, "gate_transcript"),
+            (&fix_single, "gate_failure"),
+            (&ci_single, "ci_failure"),
+        ] {
+            let section = section_text(pack, section_name);
+            assert!(
+                section.chars().count() < GATE_TAIL_MAX_CHARS,
+                "{section_name} had {} chars",
+                section.chars().count()
+            );
+            assert!(section.contains("... [truncated "), "{section_name}");
+        }
+
+        let multi_line_log = (0..200)
+            .map(|i| format!("row-{i:03}-{}", "b".repeat(200)))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let multi_path = repo.join("multi.log");
+        fs::write(&multi_path, &multi_line_log).unwrap();
+
+        let cp_multi = Pack::for_checkpoint(
+            &docs,
+            &board,
+            1,
+            &[1],
+            &multi_path,
+            false,
+            "clean\n",
+            &packs,
+            2,
+            None,
+        )
+        .unwrap();
+        let fix_multi = Pack::for_fix(&docs, &board, 1, 1, &multi_path, &packs, 2).unwrap();
+        let ci_multi =
+            Pack::for_ci_fix(&docs, &board, 1, 1, "test", &multi_line_log, &packs, 2).unwrap();
+
+        for (pack, section_name) in [
+            (&cp_multi, "gate_transcript"),
+            (&fix_multi, "gate_failure"),
+            (&ci_multi, "ci_failure"),
+        ] {
+            let section = section_text(pack, section_name);
+            assert!(
+                section.chars().count() <= GATE_TAIL_MAX_CHARS + 512,
+                "{section_name} had {} chars",
+                section.chars().count()
+            );
+            assert!(
+                section.contains("earlier lines omitted; see full log]"),
+                "{section_name}"
+            );
+            assert!(section.contains("row-199-"), "{section_name}");
+        }
     }
 }

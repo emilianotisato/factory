@@ -1,3 +1,4 @@
+use std::cmp::Reverse;
 use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -278,10 +279,77 @@ fn run_default(args: &LearnArgs, out: &mut dyn Write) -> Result<i32> {
             .map_err(io("stdout"))?;
         }
         for s in &capped {
-            writeln!(out, "{} [{}] {}", s.detector, s.scope, s.title).map_err(io("stdout"))?;
+            for line in format_scar_lines(s) {
+                writeln!(out, "{line}").map_err(io("stdout"))?;
+            }
+        }
+        if let Some(line) = format_unharvested_line(&unharvested) {
+            writeln!(out, "{line}").map_err(io("stdout"))?;
         }
     }
     Ok(0)
+}
+
+fn repo_basename(path: &str) -> &str {
+    Path::new(path)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(path)
+}
+
+fn repo_label(repos: &[String]) -> String {
+    match repos {
+        [] => String::new(),
+        [only] => format!("({}) ", repo_basename(only)),
+        many => format!("({} repos) ", many.len()),
+    }
+}
+
+fn format_scar_lines(s: &Scar) -> Vec<String> {
+    let mut lines = vec![format!(
+        "{} [{}] {}{} — {} (tier: {}, score: {})",
+        s.detector,
+        s.scope,
+        repo_label(&s.repos),
+        s.title,
+        s.detail,
+        s.recommended_tier,
+        s.score,
+    )];
+    if !s.evidence_refs.is_empty() {
+        let take = s.evidence_refs.len().min(3);
+        let shown = s.evidence_refs[..take].join(", ");
+        let rem = s.evidence_count.saturating_sub(take as u64);
+        let suffix = if rem > 0 {
+            format!(" (+{rem} more)")
+        } else {
+            String::new()
+        };
+        lines.push(format!("  refs: {shown}{suffix}"));
+    }
+    lines
+}
+
+fn format_unharvested_line(unharvested: &[UnharvestedRepo]) -> Option<String> {
+    if unharvested.is_empty() {
+        return None;
+    }
+    let mut sorted: Vec<&UnharvestedRepo> = unharvested.iter().collect();
+    sorted.sort_by_key(|u| (Reverse(u.count), repo_basename(&u.repo), u.repo.as_str()));
+    let total: u64 = sorted.iter().map(|u| u.count).sum();
+    let mut items = sorted
+        .iter()
+        .take(5)
+        .map(|u| format!("{} ({})", repo_basename(&u.repo), u.count))
+        .collect::<Vec<_>>()
+        .join(", ");
+    if sorted.len() > 5 {
+        items.push_str(", ...");
+    }
+    Some(format!(
+        "unharvested shipped: {total} across {} repo(s) — {items}",
+        unharvested.len()
+    ))
 }
 
 fn scope_filter(args: &LearnArgs) -> Result<Option<PathBuf>> {
@@ -317,4 +385,133 @@ fn repos_for_scan(db: &Db, scope_repo: Option<&Path>, all_repos: bool) -> Result
     }
     let p = scope_repo.unwrap();
     Ok(vec![crate::learn::canonical_repo_root(p)?])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_scar(repos: Vec<String>, refs: Vec<String>) -> Scar {
+        Scar {
+            id: "s1".into(),
+            scope: "project".into(),
+            detector: "gate_red_rate".into(),
+            repos,
+            title: "High checkpoint gate red rate".into(),
+            detail: "5/5 red (100%)".into(),
+            evidence_count: 5,
+            evidence_refs: refs,
+            recommended_tier: "guardrail".into(),
+            suggested_invariant: "guard: test".into(),
+            score: 10,
+        }
+    }
+
+    #[test]
+    fn repo_label_formats_zero_one_fallback_and_many() {
+        assert_eq!(repo_label(&[]), "");
+        assert_eq!(repo_label(&["/tmp/work/alpha".into()]), "(alpha) ");
+        assert_eq!(repo_label(&["/".into()]), "(/) ");
+        assert_eq!(repo_label(&["/a".into(), "/b".into()]), "(2 repos) ");
+    }
+
+    #[test]
+    fn format_scar_lines_handles_empty_short_and_capped_refs() {
+        let empty = format_scar_lines(&sample_scar(vec![], vec![]));
+        assert_eq!(
+            empty,
+            vec![
+                "gate_red_rate [project] High checkpoint gate red rate — 5/5 red (100%) (tier: guardrail, score: 10)"
+            ]
+        );
+
+        let three = format_scar_lines(&sample_scar(
+            vec!["/work/demo".into()],
+            vec!["r1".into(), "r2".into(), "r3".into()],
+        ));
+        assert_eq!(
+            three,
+            vec![
+                "gate_red_rate [project] (demo) High checkpoint gate red rate — 5/5 red (100%) (tier: guardrail, score: 10)",
+                "  refs: r1, r2, r3 (+2 more)",
+            ]
+        );
+
+        let mut exact_three = sample_scar(
+            vec!["/work/demo".into()],
+            vec!["r1".into(), "r2".into(), "r3".into()],
+        );
+        exact_three.evidence_count = 3;
+        assert_eq!(
+            format_scar_lines(&exact_three),
+            vec![
+                "gate_red_rate [project] (demo) High checkpoint gate red rate — 5/5 red (100%) (tier: guardrail, score: 10)",
+                "  refs: r1, r2, r3",
+            ]
+        );
+
+        let five = format_scar_lines(&sample_scar(
+            vec!["/work/a".into(), "/work/b".into()],
+            vec![
+                "r1".into(),
+                "r2".into(),
+                "r3".into(),
+                "r4".into(),
+                "r5".into(),
+            ],
+        ));
+        assert_eq!(
+            five,
+            vec![
+                "gate_red_rate [project] (2 repos) High checkpoint gate red rate — 5/5 red (100%) (tier: guardrail, score: 10)",
+                "  refs: r1, r2, r3 (+2 more)",
+            ]
+        );
+
+        let mut heavy = sample_scar(
+            vec!["/work/demo".into()],
+            (1..=10).map(|i| format!("r{i}")).collect(),
+        );
+        heavy.evidence_count = 140;
+        let heavy_lines = format_scar_lines(&heavy);
+        assert_eq!(heavy_lines[1], "  refs: r1, r2, r3 (+137 more)");
+    }
+
+    #[test]
+    fn format_unharvested_line_sorts_and_caps_at_five() {
+        assert_eq!(format_unharvested_line(&[]), None);
+
+        let repos = vec![
+            UnharvestedRepo {
+                repo: "/work/zeta".into(),
+                count: 2,
+            },
+            UnharvestedRepo {
+                repo: "/work/alpha".into(),
+                count: 2,
+            },
+            UnharvestedRepo {
+                repo: "/work/top".into(),
+                count: 5,
+            },
+            UnharvestedRepo {
+                repo: "/work/mid".into(),
+                count: 3,
+            },
+            UnharvestedRepo {
+                repo: "/work/beta".into(),
+                count: 1,
+            },
+            UnharvestedRepo {
+                repo: "/work/omega".into(),
+                count: 1,
+            },
+        ];
+        assert_eq!(
+            format_unharvested_line(&repos).as_deref(),
+            Some(
+                "unharvested shipped: 14 across 6 repo(s) — top (5), mid (3), alpha (2), zeta (2), beta (1), ..."
+            )
+        );
+    }
 }
