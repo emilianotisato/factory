@@ -47,3 +47,7 @@ Run `cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo tes
 Prove QA plan row `FR-2` at the checkpoint with the full gate and save transcript evidence showing `tests/learn.rs` verifying both clean silence and rich plain-text scar + unharvested output.
 
 **Acceptance:** `FR-2` row has saved transcript evidence and full gate is green.
+
+**Code-review fixes (2026-11-29).**
+- `(+N more)` on the refs line used capped `evidence_refs.len()` and hid true totals when `detect` stores more than ten refs; now uses `evidence_count` minus shown refs, with a unit case at 140 total.
+- Integration test asserted key scar JSON fields (`id`, `evidence_count`, `suggested_invariant`) and checks the unharvested footer leads with the highest count so count sort is actually exercised.

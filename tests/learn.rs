@@ -766,6 +766,9 @@ fn learn_plain_text_renders_scar_details_refs_and_unharvested_footer() {
     let scars = jv["scars"].as_array().unwrap();
     assert_eq!(scars.len(), 1);
     let scar = &scars[0];
+    assert!(scar.get("id").is_some());
+    assert!(scar.get("suggested_invariant").is_some());
+    assert_eq!(scar["evidence_count"].as_u64(), Some(5));
     let expected_primary = format!(
         "{} [{}] ({}) {} — {} (tier: {}, score: {})",
         scar["detector"].as_str().unwrap(),
@@ -824,10 +827,19 @@ fn learn_plain_text_renders_scar_details_refs_and_unharvested_footer() {
         all_out.contains("rubber_stamp_guard [factory] (2 repos) "),
         "expected multi-repo label in:\n{all_out}"
     );
+    let footer = all_out
+        .lines()
+        .find(|l| l.starts_with("unharvested shipped:"))
+        .expect("unharvested footer");
+    assert!(footer.contains("unharvested shipped: 3 across 2 repo(s)"));
+    let items = footer.split(" — ").nth(1).expect("footer items");
+    let first = items.split(", ").next().expect("first repo entry");
     assert!(
-        all_out.contains(&format!(
-            "unharvested shipped: 3 across 2 repo(s) — {repo_b_name} (2), {repo_a_name} (1)"
-        )),
-        "expected sorted multi-repo unharvested footer in:\n{all_out}"
+        first.contains("(2)"),
+        "expected highest unharvested count first, got first entry {first:?} in:\n{all_out}"
+    );
+    assert!(
+        footer.contains(&format!("{repo_b_name} (2), {repo_a_name} (1)")),
+        "expected count-descending repo order in:\n{all_out}"
     );
 }

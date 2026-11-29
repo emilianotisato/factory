@@ -317,10 +317,13 @@ fn format_scar_lines(s: &Scar) -> Vec<String> {
         s.score,
     )];
     if !s.evidence_refs.is_empty() {
-        let shown = s.evidence_refs[..s.evidence_refs.len().min(3)].join(", ");
-        let suffix = match s.evidence_refs.len().checked_sub(3) {
-            Some(rem) if rem > 0 => format!(" (+{rem} more)"),
-            _ => String::new(),
+        let take = s.evidence_refs.len().min(3);
+        let shown = s.evidence_refs[..take].join(", ");
+        let rem = s.evidence_count.saturating_sub(take as u64);
+        let suffix = if rem > 0 {
+            format!(" (+{rem} more)")
+        } else {
+            String::new()
         };
         lines.push(format!("  refs: {shown}{suffix}"));
     }
@@ -430,6 +433,19 @@ mod tests {
             three,
             vec![
                 "gate_red_rate [project] (demo) High checkpoint gate red rate — 5/5 red (100%) (tier: guardrail, score: 10)",
+                "  refs: r1, r2, r3 (+2 more)",
+            ]
+        );
+
+        let mut exact_three = sample_scar(
+            vec!["/work/demo".into()],
+            vec!["r1".into(), "r2".into(), "r3".into()],
+        );
+        exact_three.evidence_count = 3;
+        assert_eq!(
+            format_scar_lines(&exact_three),
+            vec![
+                "gate_red_rate [project] (demo) High checkpoint gate red rate — 5/5 red (100%) (tier: guardrail, score: 10)",
                 "  refs: r1, r2, r3",
             ]
         );
@@ -451,6 +467,14 @@ mod tests {
                 "  refs: r1, r2, r3 (+2 more)",
             ]
         );
+
+        let mut heavy = sample_scar(
+            vec!["/work/demo".into()],
+            (1..=10).map(|i| format!("r{i}")).collect(),
+        );
+        heavy.evidence_count = 140;
+        let heavy_lines = format_scar_lines(&heavy);
+        assert_eq!(heavy_lines[1], "  refs: r1, r2, r3 (+137 more)");
     }
 
     #[test]
