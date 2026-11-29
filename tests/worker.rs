@@ -808,7 +808,13 @@ fn all_five_worker_providers_spawn_with_expected_flags_and_large_packs() {
         ("claude", &["claude:sonnet:low"][..]),
         ("codex", &["codex:gpt-5.4:xhigh"]),
         ("cursor", &["cursor:grok-4.7-high"]),
-        ("agy", &["agy:gemini-4-neon-high:max"]),
+        (
+            "agy",
+            &[
+                "agy:gemini-4-neon-high:max",
+                "polish=agy:gemini-4-neon:xhigh",
+            ],
+        ),
         (
             "opencode",
             &[
@@ -931,22 +937,26 @@ fn all_five_worker_providers_spawn_with_expected_flags_and_large_packs() {
                 ]),
                 "agy" => {
                     let mut v = s(&[
-                        "-p",
                         "--output-format",
                         "stream-json",
                         "--dangerously-skip-permissions",
                         "--model",
-                        "gemini-4-neon-high",
-                        "--effort",
-                        "max",
+                        if role == "polish" {
+                            "gemini-4-neon"
+                        } else {
+                            "gemini-4-neon-high"
+                        },
                     ]);
+                    if role == "polish" {
+                        v.extend(s(&["--effort", "xhigh"]));
+                    }
                     if matches!(role, "build" | "fix" | "merge") {
                         v.push("--disable-slash-commands".into());
                     }
                     v.extend(s(&[
                         "--add-dir",
                         wdir.to_str().unwrap(),
-                        &read_line(&prompt),
+                        &format!("-p={}", read_line(&prompt)),
                     ]));
                     v
                 }

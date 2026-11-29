@@ -1207,6 +1207,10 @@ if (name === 'codex') {
   say({ type: 'text', part: { type: 'text', text: 'looking around' } })
   say({ type: 'text', part: { type: 'text', text: found } })
   say({ type: 'step_finish', part: { reason: 'stop' } })
+} else if (name === 'agy') {
+  say({ event: 'init', conversation_id: 'a1', init: { model: 'm-agy' } })
+  say({ event: 'step_update', step_update: { step_index: 1, state: 'ACTIVE', step_type: 'agent_response', text_delta: 'looking around' } })
+  say({ event: 'result', result: { conversation_id: 'a1', status: 'SUCCESS', response: found } })
 } else {
   assistant('looking around')
   say({ type: 'result', is_error: false, result: found })
@@ -1336,7 +1340,6 @@ fn review_second_runs_all_five_providers_and_none_mode() {
             Some("low"),
             s(&["models"]),
             s(&[
-                "-p",
                 "--mode",
                 "plan",
                 "--output-format",
@@ -1347,7 +1350,6 @@ fn review_second_runs_all_five_providers_and_none_mode() {
                 "low",
                 "--add-dir",
                 "<log>",
-                "--",
             ]),
         ),
         (
@@ -1423,6 +1425,14 @@ fn review_second_runs_all_five_providers_and_none_mode() {
             let prompt = if provider == "codex" {
                 assert_eq!(pass, flags, "{provider} {mode}");
                 calls[1]["stdin"].as_str().unwrap().to_string()
+            } else if provider == "agy" {
+                assert_eq!(pass[..pass.len() - 1], flags[..], "{provider} {mode}");
+                assert!(calls[1]["stdin"].is_null(), "{provider} {mode}");
+                pass.last()
+                    .unwrap()
+                    .strip_prefix("-p=")
+                    .expect("agy prompt flag")
+                    .to_string()
             } else {
                 assert_eq!(pass[..pass.len() - 1], flags[..], "{provider} {mode}");
                 assert!(calls[1]["stdin"].is_null(), "{provider} {mode}");
@@ -1566,7 +1576,14 @@ fn review_second_isolates_all_five_providers_and_supports_dry_run() {
             }
         }
         let pass_argv = argv(&calls[1]);
-        if provider != "codex" {
+        if provider == "agy" {
+            assert!(
+                pass_argv
+                    .last()
+                    .is_some_and(|a| a.starts_with("-p=-check this")),
+                "{provider} {pass_argv:?}"
+            );
+        } else if provider != "codex" {
             let pos = pass_argv
                 .iter()
                 .position(|a| a == "--")

@@ -903,7 +903,7 @@ pub fn parse_stream(text: &str) -> Parsed {
     parse_stream_for(Provider::Cursor, text)
 }
 
-/// Each provider's own stream: Cursor, Claude and agy share stream-json, Codex and OpenCode have their own JSONL.
+/// Each provider's own stream: Cursor and Claude share stream-json; agy, Codex and OpenCode have their own JSONL.
 pub fn parse_stream_for(provider: Provider, text: &str) -> Parsed {
     let mut p = Parsed::default();
     let mut last = None;
@@ -913,12 +913,42 @@ pub fn parse_stream_for(provider: Provider, text: &str) -> Parsed {
         };
         let kind = v["type"].as_str().unwrap_or_default();
         match provider {
-            Provider::Cursor | Provider::Claude | Provider::Agy => stream_json(&mut p, kind, &v),
+            Provider::Cursor | Provider::Claude => stream_json(&mut p, kind, &v),
+            Provider::Agy => agy_json(&mut p, &v),
             Provider::Codex => codex_json(&mut p, &mut last, kind, &v),
             Provider::Opencode => opencode_json(&mut p, &mut last, kind, &v),
         }
     }
     p
+}
+
+fn agy_json(p: &mut Parsed, v: &Value) {
+    match v["event"].as_str().unwrap_or_default() {
+        "step_update" => {
+            let su = &v["step_update"];
+            if su["step_type"] == "agent_response"
+                && let Some(t) = su["text_delta"].as_str()
+            {
+                p.partial.push_str(t);
+            }
+        }
+        "result" => {
+            let r = &v["result"];
+            let is_err =
+                r["status"] == "ERROR" || r["error"].as_str().is_some_and(|s| !s.trim().is_empty());
+            if is_err {
+                let msg = r["error"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .or_else(|| r["response"].as_str())
+                    .unwrap_or_default();
+                p.error = Some(msg.to_string());
+            } else if let Some(resp) = r["response"].as_str() {
+                p.result = Some(resp.to_string());
+            }
+        }
+        _ => {}
+    }
 }
 
 fn stream_json(p: &mut Parsed, kind: &str, v: &Value) {
@@ -1198,8 +1228,9 @@ pub fn build_pass_command(
             }
         }
         Provider::Agy => {
+            let agy_effort = Provider::agy_effort(model, effort);
+            let prompt_flag = format!("-p={prompt}");
             args.extend([
-                "-p".into(),
                 "--mode".into(),
                 "plan".into(),
                 "--output-format".into(),
@@ -1207,17 +1238,15 @@ pub fn build_pass_command(
                 "--model".into(),
                 model.into(),
             ]);
-            if let Some(e) = effort {
+            if let Some(e) = agy_effort {
                 args.push("--effort".into());
                 args.push(e.into());
             }
             let add_dir = dir.display().to_string();
             args.push("--add-dir".into());
             args.push(add_dir);
-            args.push("--".into());
-            args.push(prompt.into());
+            args.push(prompt_flag.clone());
             cmd.args([
-                "-p",
                 "--mode",
                 "plan",
                 "--output-format",
@@ -1225,10 +1254,10 @@ pub fn build_pass_command(
                 "--model",
                 model,
             ]);
-            if let Some(e) = effort {
+            if let Some(e) = agy_effort {
                 cmd.args(["--effort", e]);
             }
-            cmd.arg("--add-dir").arg(dir).arg("--").arg(prompt);
+            cmd.arg("--add-dir").arg(dir).arg(&prompt_flag);
         }
         Provider::Opencode => {
             let model = match effort {

@@ -135,7 +135,7 @@ pub struct Tail {
 /// field is decided or [`BUDGET`] is spent. A heartbeat older than a line too long to read is not
 /// trusted: that line may be the result that ended its tool.
 pub fn read_tail(path: &Path, alive: bool, paths: &Paths, provider: Provider) -> Tail {
-    let claude_shaped = matches!(provider, Provider::Claude | Provider::Agy);
+    let claude_shaped = matches!(provider, Provider::Claude);
     let mut t = Tail::default();
     let mut at_done = false;
     let mut returned: HashSet<String> = HashSet::new();
@@ -209,7 +209,7 @@ pub fn read_tail(path: &Path, alive: bool, paths: &Paths, provider: Provider) ->
     t
 }
 
-/// One line of a Codex, Cursor or OpenCode stream as the Claude line it stands for; a final
+/// One line of a Codex, Cursor, agy or OpenCode stream as the Claude line it stands for; a final
 /// message carrying a `STATUS:` line is that stream's `result`.
 fn as_claude(provider: Provider, v: &Value) -> Option<Map<String, Value>> {
     let at = |p: &str| v.pointer(p).cloned();
@@ -226,6 +226,58 @@ fn as_claude(provider: Provider, v: &Value) -> Option<Map<String, Value>> {
             {"type": "tool_use", "name": name, "input": input}
         ]}})
     };
+    if provider == Provider::Agy {
+        let out = match s("/event")?.as_str() {
+            "result" => {
+                let is_err = s("/result/status").as_deref() == Some("ERROR")
+                    || s("/result/error").is_some_and(|e| !e.trim().is_empty());
+                let text = if is_err {
+                    s("/result/error").or_else(|| s("/result/response"))
+                } else {
+                    s("/result/response")
+                };
+                json!({"type": "result", "result": text})
+            }
+            "step_update" => match s("/step_update/step_type")?.as_str() {
+                "tool" => {
+                    let raw =
+                        s("/step_update/tool_name").or_else(|| s("/step_update/tool_info/name"))?;
+                    let name = crate::stream::agy_tool_name(&raw);
+                    let mut input = at("/step_update/tool_info/parameters").unwrap_or(Value::Null);
+                    if let Value::Object(m) = &mut input {
+                        if matches!(name.as_str(), "Read" | "Edit" | "Write")
+                            && !m.contains_key("file_path")
+                            && let Some(p) =
+                                ["filePath", "path", "Path", "AbsolutePath", "TargetFile"]
+                                    .iter()
+                                    .find_map(|k| m.get(*k).cloned())
+                        {
+                            m.insert("file_path".into(), p);
+                        } else if name == "Bash"
+                            && !m.contains_key("command")
+                            && let Some(c) = m.get("CommandLine").cloned()
+                        {
+                            m.insert("command".into(), c);
+                        }
+                    }
+                    call(&name, input)
+                }
+                "agent_response" => {
+                    let text = s("/step_update/text_delta")?;
+                    if text.trim().is_empty() {
+                        return None;
+                    }
+                    said(text)
+                }
+                _ => return None,
+            },
+            _ => return None,
+        };
+        return match out {
+            Value::Object(m) => Some(m),
+            _ => None,
+        };
+    }
     let out = match (provider, s("/type")?.as_str()) {
         (Provider::Codex, "item.started" | "item.completed") => match s("/item/type")?.as_str() {
             "agent_message" => said(s("/item/text")?),

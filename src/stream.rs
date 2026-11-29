@@ -489,10 +489,7 @@ pub fn parse_for(provider: Provider, text: &str) -> (Vec<StreamEvent>, Summary) 
         Provider::Agy => Norm::agy,
         Provider::Opencode => Norm::opencode,
     };
-    let mut n = Norm {
-        claude: (provider == Provider::Agy).then(Collector::new),
-        ..Norm::default()
-    };
+    let mut n = Norm::default();
     let (mut events, mut count, mut bad) = (Vec::new(), 0, 0);
     for line in text.lines().filter(|l| !l.trim().is_empty()) {
         let v = match serde_json::from_str::<Value>(line) {
@@ -614,21 +611,49 @@ fn usage_of(u: &Value) -> Option<Usage> {
             "cache_read_tokens",
         ]),
         output_tokens: pick(&["output_tokens", "outputTokens"]),
-        output_tokens_details: None,
+        output_tokens_details: pick(&["thinking_tokens", "thinkingTokens"]).map(|t| {
+            OutputDetails {
+                thinking_tokens: Some(t),
+            }
+        }),
     };
     (usage != Usage::default()).then_some(usage)
 }
 
-/// File tools carry the path where `metrics` reads a Claude one.
+/// File and shell tools carry paths/commands where `metrics` reads a Claude one.
 fn claude_input(name: &str, mut input: Value) -> Value {
-    if matches!(name, "Read" | "Edit" | "Write")
-        && let Value::Object(m) = &mut input
-        && !m.contains_key("file_path")
-        && let Some(p) = ["filePath", "path"].iter().find_map(|k| m.get(*k).cloned())
-    {
-        m.insert("file_path".into(), p);
+    if let Value::Object(m) = &mut input {
+        if matches!(name, "Read" | "Edit" | "Write")
+            && !m.contains_key("file_path")
+            && let Some(p) = ["filePath", "path", "Path", "AbsolutePath", "TargetFile"]
+                .iter()
+                .find_map(|k| m.get(*k).cloned())
+        {
+            m.insert("file_path".into(), p);
+        } else if name == "Bash"
+            && !m.contains_key("command")
+            && let Some(c) = m.get("CommandLine").cloned()
+        {
+            m.insert("command".into(), c);
+        }
     }
     input
+}
+
+/// Normalize an `agy` tool name to its Claude equivalent (`Bash`, `Read`, `Edit`, `Write`, ...).
+pub(crate) fn agy_tool_name(raw: &str) -> String {
+    match raw {
+        "run_command" => "Bash".into(),
+        "read_file" | "view_file" => "Read".into(),
+        "edit_file" | "replace_file_content" | "multi_replace_file_content" | "sed_file" => {
+            "Edit".into()
+        }
+        "write_file" | "write_to_file" => "Write".into(),
+        "grep_search" => "Grep".into(),
+        "find_by_name" | "list_dir" => "Glob".into(),
+        "invoke_subagent" => "Agent".into(),
+        other => capitalized(other),
+    }
 }
 
 fn capitalized(name: &str) -> String {
@@ -641,8 +666,6 @@ fn capitalized(name: &str) -> String {
 #[derive(Default)]
 struct Norm {
     s: Summary,
-    /// The Claude-shaped stream's own reader, for a provider that writes one.
-    claude: Option<Collector>,
     last_cursor_call_id: Option<String>,
     turns: u64,
     /// The assistant text since the last tool call or step: the final message, never an earlier turn's narration.
@@ -665,6 +688,20 @@ impl Norm {
         match id.and_then(|id| self.turn.iter_mut().find(|(k, _)| k.as_deref() == Some(id))) {
             Some(slot) => slot.1 = text.to_string(),
             None => self.turn.push((id.map(str::to_string), text.to_string())),
+        }
+    }
+
+    fn say_delta(&mut self, id: &str, delta: &str) {
+        if delta.is_empty() {
+            return;
+        }
+        if self.turn_closed {
+            self.turn.clear();
+            self.turn_closed = false;
+        }
+        match self.turn.iter_mut().find(|(k, _)| k.as_deref() == Some(id)) {
+            Some(slot) => slot.1.push_str(delta),
+            None => self.turn.push((Some(id.to_string()), delta.to_string())),
         }
     }
 
@@ -950,35 +987,119 @@ impl Norm {
         }
     }
 
-    fn agy(&mut self, v: &Value, ev: &StreamEvent) {
-        if let Some(c) = &mut self.claude {
-            c.push(ev);
-        }
-        match str_at(v, &["/type"]).unwrap_or("") {
-            "assistant" => {
-                for b in v
-                    .pointer("/message/content")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                {
-                    match str_at(b, &["/type"]) {
-                        Some("text") => self.say(None, str_at(b, &["/text"]).unwrap_or("")),
-                        Some("tool_use") => self.turn_closed = true,
-                        _ => {}
+    fn agy(&mut self, v: &Value, _: &StreamEvent) {
+        match str_at(v, &["/event"]).unwrap_or("") {
+            "init" => {
+                if self.s.session_id.is_none() {
+                    self.s.session_id = str_at(v, &["/conversation_id", "/init/conversation_id"])
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string);
+                }
+                if self.s.cwd.is_none() {
+                    self.s.cwd = str_at(v, &["/init/cwd"]).map(PathBuf::from);
+                }
+                if self.s.model_id.is_none() {
+                    self.s.model_id = str_at(v, &["/init/model"]).map(str::to_string);
+                }
+            }
+            "step_update" => {
+                let su = &v["step_update"];
+                if self.s.session_id.is_none() {
+                    self.s.session_id = str_at(su, &["/conversation_id"])
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string);
+                }
+                let idx = su["step_index"].as_u64();
+                let state = str_at(su, &["/state"]).unwrap_or("");
+                match str_at(su, &["/step_type"]).unwrap_or("") {
+                    "agent_response" => {
+                        if let Some(delta) = str_at(su, &["/text_delta"]) {
+                            let step_id = format!("step-{}", idx.unwrap_or(0));
+                            self.say_delta(&step_id, delta);
+                        }
+                        if state == "DONE" {
+                            if let Some(u) = su.get("usage").and_then(usage_of) {
+                                self.step(&u, true);
+                            } else {
+                                self.turns += 1;
+                                self.turn_closed = true;
+                            }
+                        }
                     }
+                    "tool" => {
+                        let raw = str_at(su, &["/tool_name", "/tool_info/name"]).unwrap_or("");
+                        let name = agy_tool_name(raw);
+                        let id = idx.map(|i| format!("step-{i}")).unwrap_or_default();
+                        let input = su
+                            .pointer("/tool_info/parameters")
+                            .cloned()
+                            .unwrap_or(Value::Null);
+                        let id = self.tool(&id, &name, input);
+                        if matches!(state, "DONE" | "ERROR") {
+                            let err_obj = su.pointer("/tool_info/error");
+                            let failed = state == "ERROR" || err_obj.is_some_and(|e| !e.is_null());
+                            let out = su
+                                .pointer("/tool_info/output")
+                                .or(err_obj)
+                                .unwrap_or(&Value::Null);
+                            self.tool_result(&id, out, failed);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            "rate_limit_event" | "rate_limit" => {
+                if let Some(at) = resets_at(v) {
+                    let rl = self.s.rate_limit.get_or_insert_with(|| RateLimit {
+                        status: Some("rejected".into()),
+                        resets_at: None,
+                        utilization_pct: None,
+                    });
+                    rl.resets_at = rl.resets_at.or(Some(at));
                 }
             }
             "result" => {
-                self.s.cost_usd = v["cost_usd"].as_f64();
-                if v["is_error"].as_bool() == Some(true) {
-                    let msg = str_at(v, &["/result", "/error/message", "/subtype"]).unwrap_or("");
+                let r = &v["result"];
+                if self.s.session_id.is_none() {
+                    self.s.session_id = str_at(r, &["/conversation_id"])
+                        .or_else(|| str_at(v, &["/conversation_id"]))
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string);
+                }
+                if let Some(secs) = r["duration_seconds"].as_f64()
+                    && secs >= 0.0
+                {
+                    self.s.duration_ms = Some((secs * 1000.0).round() as u64);
+                }
+                if let Some(cost) = r["cost_usd"].as_f64() {
+                    self.s.cost_usd = Some(cost);
+                }
+                if let Some(u) = r.get("usage").and_then(usage_of) {
+                    self.s.usage = Some(u);
+                }
+                let is_err = str_at(r, &["/status"]) == Some("ERROR")
+                    || str_at(r, &["/error"]).is_some_and(|s| !s.trim().is_empty());
+                if is_err {
+                    let prev_reset = self.s.rate_limit.as_ref().and_then(|rl| rl.resets_at);
+                    let msg = str_at(r, &["/error", "/response", "/finished_reason"]).unwrap_or("");
                     self.fail(msg, v);
+                    if let Some(rl) = &mut self.s.rate_limit {
+                        rl.resets_at = rl.resets_at.or(prev_reset);
+                    }
+                } else {
+                    self.s.has_result = true;
+                    if let Some(resp) = str_at(r, &["/response"]).filter(|s| !s.trim().is_empty()) {
+                        self.final_text = Some(resp.to_string());
+                    }
                 }
             }
             "error" => {
+                let prev_reset = self.s.rate_limit.as_ref().and_then(|rl| rl.resets_at);
                 let msg = str_at(v, &["/message", "/error/message", "/error"]).unwrap_or("error");
                 self.fail(msg, v);
+                if let Some(rl) = &mut self.s.rate_limit {
+                    rl.resets_at = rl.resets_at.or(prev_reset);
+                }
             }
             _ => {}
         }
@@ -1046,26 +1167,8 @@ impl Norm {
     }
 
     fn finish(mut self) -> Summary {
-        let mut s = match self.claude.take() {
-            Some(c) => {
-                let mut s = c.finish();
-                s.is_error |= self.s.is_error;
-                s.has_result |= self.s.has_result;
-                s.cost_usd = s.cost_usd.or(self.s.cost_usd);
-                if let Some(mut rl) = self.s.rate_limit.take() {
-                    rl.resets_at = rl
-                        .resets_at
-                        .or(s.rate_limit.as_ref().and_then(|r| r.resets_at));
-                    s.rate_limit = Some(rl);
-                }
-                s
-            }
-            None => {
-                let mut s = std::mem::take(&mut self.s);
-                s.num_turns = (self.turns > 0).then_some(self.turns);
-                s
-            }
-        };
+        let mut s = std::mem::take(&mut self.s);
+        s.num_turns = (self.turns > 0).then_some(self.turns);
         let said = (!self.turn.is_empty()).then(|| {
             self.turn
                 .iter()
@@ -1226,11 +1329,16 @@ mod tests {
                 format!(r#"{{"type":"result","subtype":"success","is_error":false,"duration_ms":1200,"result":{last},"session_id":"c1","usage":{{"inputTokens":40,"outputTokens":7,"cacheReadTokens":300}}}}"#),
             ],
             Provider::Agy => vec![
-                r#"{"type":"system","subtype":"init","cwd":"/x/lane-2","session_id":"a1"}"#.to_string(),
-                format!(r#"{{"type":"assistant","message":{{"id":"m1","model":"gemini-x","content":[{{"type":"text","text":{early}}},{{"type":"tool_use","id":"t1","name":"Bash","input":{{"command":"cargo test"}}}}],"usage":{{"input_tokens":10,"output_tokens":5}}}}}}"#),
-                r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"test result: ok"}]}}"#.to_string(),
-                format!(r#"{{"type":"assistant","message":{{"id":"m2","model":"gemini-x","content":[{{"type":"text","text":{last}}}],"usage":{{"input_tokens":12,"output_tokens":9}}}}}}"#),
-                format!(r#"{{"type":"result","is_error":false,"duration_ms":900,"result":{last},"cost_usd":0.03,"usage":{{"input_tokens":22,"output_tokens":14}}}}"#),
+                r#"{"event":"init","conversation_id":"a1","init":{"model":"gemini-x","cwd":"/x/lane-2"}}"#.to_string(),
+                r#"{"event":"step_update","step_update":{"conversation_id":"a1","step_index":0,"state":"DONE","step_type":"user_input"}}"#.to_string(),
+                format!(r#"{{"event":"step_update","step_update":{{"conversation_id":"a1","step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":{early}}}}}"#),
+                r#"{"event":"step_update","step_update":{"conversation_id":"a1","step_index":1,"state":"DONE","step_type":"agent_response","duration_seconds":0.4,"usage":{"input_tokens":10,"output_tokens":5,"thinking_tokens":2,"cache_read_tokens":0,"total_tokens":15}}}"#.to_string(),
+                r#"{"event":"step_update","step_update":{"conversation_id":"a1","step_index":2,"state":"ACTIVE","step_type":"tool","tool_name":"run_command","tool_info":{"name":"run_command","parameters":{"CommandLine":"cargo test"}}}}"#.to_string(),
+                r#"{"event":"step_update","step_update":{"conversation_id":"a1","step_index":2,"state":"DONE","step_type":"tool","tool_name":"run_command","duration_seconds":0.2,"tool_info":{"name":"run_command","parameters":{"CommandLine":"cargo test"},"output":"test result: ok"}}}"#.to_string(),
+                r#"{"event":"step_update","step_update":{"conversation_id":"a1","step_index":3,"state":"ERROR","step_type":"tool","tool_name":"read_file","duration_seconds":0.1,"tool_info":{"name":"read_file","parameters":{"Path":"src/missing.rs"},"error":{"type":"TOOL_ERROR","message":"file does not exist"}}}}"#.to_string(),
+                format!(r#"{{"event":"step_update","step_update":{{"conversation_id":"a1","step_index":4,"state":"ACTIVE","step_type":"agent_response","text_delta":{last}}}}}"#),
+                r#"{"event":"step_update","step_update":{"conversation_id":"a1","step_index":4,"state":"DONE","step_type":"agent_response","text_delta":"\n","duration_seconds":0.3,"usage":{"input_tokens":12,"output_tokens":9,"thinking_tokens":4,"cache_read_tokens":50,"total_tokens":21}}}"#.to_string(),
+                format!(r#"{{"event":"result","result":{{"conversation_id":"a1","status":"SUCCESS","response":{last},"duration_seconds":0.9,"num_turns":1,"cost_usd":0.03,"usage":{{"input_tokens":22,"output_tokens":14,"thinking_tokens":6,"cache_read_tokens":50,"total_tokens":36}}}}}}"#),
             ],
             Provider::Opencode => vec![
                 r#"{"type":"step_start","sessionID":"o1","part":{"type":"step-start"}}"#.to_string(),
@@ -1265,8 +1373,8 @@ mod tests {
             ]
             .join("\n"),
             Provider::Agy => [
-                r#"{"type":"assistant","message":{"id":"m1","content":[{"type":"text","text":"Working on it"}]}}"#,
-                r#"{"type":"result","subtype":"error_during_execution","is_error":true,"result":"RESOURCE_EXHAUSTED (429)","error":{"resets_at":1791592200}}"#,
+                r#"{"event":"step_update","step_update":{"conversation_id":"a1","step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":"Working on it"}}"#,
+                r#"{"event":"result","result":{"conversation_id":"a1","status":"ERROR","response":"","error":"RESOURCE_EXHAUSTED (429)","resets_at":1791592200,"duration_seconds":0.1,"num_turns":0}}"#,
             ]
             .join("\n"),
             Provider::Opencode => [
@@ -1328,9 +1436,26 @@ mod tests {
         assert_eq!(cursor.tool_uses[1].input["file_path"], "src/a.rs");
 
         let (_, agy) = parse_for(Provider::Agy, &fixture(Provider::Agy, FINAL));
+        assert_eq!(agy.session_id.as_deref(), Some("a1"));
+        assert_eq!(agy.cwd, Some(PathBuf::from("/x/lane-2")));
         assert_eq!(agy.model_id.as_deref(), Some("gemini-x"));
+        assert_eq!(agy.duration_ms, Some(900));
         assert_eq!(agy.cost_usd, Some(0.03));
+        assert_eq!(agy.num_turns, Some(2));
         assert_eq!(agy.tool_uses[0].result_chars, Some(15));
+        assert_eq!(agy.tool_uses[1].name, "Read");
+        assert_eq!(agy.tool_uses[1].input["file_path"], "src/missing.rs");
+        assert!(agy.tool_uses[1].result_error);
+        let au = agy.usage.unwrap();
+        assert_eq!(
+            (
+                au.input_tokens,
+                au.cache_read_input_tokens,
+                au.output_tokens,
+                au.thinking()
+            ),
+            (Some(22), Some(50), Some(14), Some(6))
+        );
 
         let (_, oc) = parse_for(Provider::Opencode, &fixture(Provider::Opencode, FINAL));
         let u = oc.usage.unwrap();
@@ -1430,12 +1555,19 @@ mod tests {
     #[test]
     fn an_agy_usage_limit_keeps_the_reset_its_rate_limit_event_named() {
         let agy = [
-            r#"{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":1791592200}}"#,
-            r#"{"type":"result","is_error":true,"result":"You've hit your usage limit"}"#,
+            r#"{"event":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":1791592200}}"#,
+            r#"{"event":"result","result":{"conversation_id":"a1","status":"ERROR","response":"","error":"You've hit your usage limit"}}"#,
         ]
         .join("\n");
         let (_, s) = parse_for(Provider::Agy, &agy);
         assert_eq!(s.rate_limit.unwrap().resets_at, Some(1_791_592_200));
+
+        let mid = [
+            r#"{"event":"init","conversation_id":"a1","init":{"model":"gemini-x","cwd":"/x"}}"#,
+            r#"{"event":"step_update","step_update":{"conversation_id":"a1","step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":"Working"}}"#,
+        ]
+        .join("\n");
+        assert!(parse_for(Provider::Agy, &mid).1.is_dead());
     }
 
     #[test]

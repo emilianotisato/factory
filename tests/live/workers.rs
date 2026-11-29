@@ -287,14 +287,16 @@ fn live_json_reads_non_claude_worker_streams() {
         &fx,
         "agy",
         &lines(&[
-            json!({"type": "system", "subtype": "init", "session_id": "a1"}),
-            assistant(json!([
-                {"type": "text", "text": "Proving the rows"},
-                {"type": "tool_use", "id": "t1", "name": "Read",
-                    "input": {"file_path": format!("{repo}/docs/x.md")}},
-            ])),
-            tool_result("t1", "ok"),
-            json!({"type": "result", "is_error": false, "result": "STATUS: done\nBLOCK: none"}),
+            json!({"event": "init", "conversation_id": "a1", "init": {"model": "gemini-4-neon-high"}}),
+            json!({"event": "step_update", "step_update": {"conversation_id": "a1", "step_index": 1,
+                "state": "ACTIVE", "step_type": "agent_response", "text_delta": "Proving the rows"}}),
+            json!({"event": "step_update", "step_update": {"conversation_id": "a1", "step_index": 1,
+                "state": "DONE", "step_type": "agent_response", "text_delta": "\n"}}),
+            json!({"event": "step_update", "step_update": {"conversation_id": "a1", "step_index": 2,
+                "state": "DONE", "step_type": "tool", "tool_name": "read_file",
+                "tool_info": {"name": "read_file", "parameters": {"Path": format!("{repo}/docs/x.md")}, "output": "ok"}}}),
+            json!({"event": "result", "result": {"conversation_id": "a1", "status": "SUCCESS",
+                "response": "STATUS: done\nBLOCK: none"}}),
         ]),
     );
     stream(

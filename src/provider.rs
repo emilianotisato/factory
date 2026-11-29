@@ -122,6 +122,17 @@ impl Provider {
             .into_iter()
             .find(|p| p.binaries().contains(&base))
     }
+
+    /// `agy` encodes effort in suffixed model IDs (`gemini-4-neon-high`) and rejects a conflicting
+    /// `--effort` flag; omit `--effort` when `model` already ends with an effort suffix.
+    pub fn agy_effort<'a>(model: &str, effort: Option<&'a str>) -> Option<&'a str> {
+        let lower = model.to_ascii_lowercase();
+        let has_suffix = Provider::Agy
+            .effort_levels()
+            .iter()
+            .any(|lvl| lower.ends_with(&format!("-{lvl}")));
+        if has_suffix { None } else { effort }
+    }
 }
 
 impl std::fmt::Display for Provider {
@@ -500,6 +511,21 @@ mod tests {
         }
         assert_eq!(Provider::infer_from_binary("gemini"), None);
         assert_eq!(Provider::infer_from_binary(""), None);
+
+        assert_eq!(
+            Provider::agy_effort("gemini-4-neon-high", Some("low")),
+            None
+        );
+        assert_eq!(
+            Provider::agy_effort("gemini-4-neon-xhigh", Some("high")),
+            None
+        );
+        assert_eq!(
+            Provider::agy_effort("gemini-4-neon", Some("high")),
+            Some("high")
+        );
+        assert_eq!(Provider::agy_effort("m-agy", Some("low")), Some("low"));
+        assert_eq!(Provider::agy_effort("m-agy", None), None);
 
         let tmp = tempfile::tempdir().unwrap();
         let (shims, real, plain) = (
