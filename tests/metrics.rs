@@ -2,12 +2,14 @@
 mod harness;
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
-use factory::db::{Db, GateRow, ToolCallRow, WorkerRow};
+use factory::db::{Db, GateInsert, GateRow, SCHEMA_VERSION, ToolCallRow, WorkerRow};
 use factory::quota;
 use harness::Fixture;
+use rusqlite::Connection;
 use serde_json::{Value, json};
 
 const BIN: &str = env!("CARGO_BIN_EXE_factory");
@@ -1150,7 +1152,7 @@ fn a_version_2_store_gains_retros_and_reports_the_same() {
     let after = (report(&data, false), report(&data, true));
     let db = db(&fx);
     assert!(db.tables().unwrap().contains(&"retros".to_string()));
-    assert_eq!(db.schema_version().unwrap(), 3);
+    assert_eq!(db.schema_version().unwrap(), factory::db::SCHEMA_VERSION);
     assert_eq!(
         String::from_utf8_lossy(&after.0),
         String::from_utf8_lossy(&before.0)
@@ -1207,4 +1209,179 @@ fn recount_finds_a_lane_workers_transcript_by_its_init_cwd() {
         .unwrap_or_else(|| panic!("{text}"));
     assert!(line.ends_with(" subagents 2"), "{line}");
     assert_eq!(sub_cols(&polish_row(&db, &id)), sub_cols(&before));
+}
+
+fn downgrade_store_to_v3(path: &Path) {
+    let conn = Connection::open(path).unwrap();
+    for table in ["findings", "log_entries", "retro_steps", "proposals"] {
+        conn.execute_batch(&format!("DROP TABLE IF EXISTS {table};"))
+            .unwrap();
+    }
+    conn.execute(
+        "DELETE FROM schema_version WHERE version = ?1",
+        [SCHEMA_VERSION],
+    )
+    .unwrap();
+}
+
+#[test]
+fn schema_v4_captures_polish_findings_and_gate_failure_signatures() {
+    let findings_sh = concat!(
+        "run=$(ls -1 \"$FACTORY_DATA_DIR/runs\" | head -1); ",
+        "dir=\"$FACTORY_DATA_DIR/runs/$run\"; ",
+        "printf '%s\\n' ",
+        "'{\"severity\":\"high\",\"source\":\"local\",\"category\":\"test-gap\",\"disposition\":\"fixed\",\"summary\":\"one\"}' ",
+        "'{\"severity\":\"medium\",\"source\":\"security\",\"category\":\"auth-bypass\",\"disposition\":\"parked\",\"summary\":\"two\"}' ",
+        "'{\"severity\":\"high\",\"source\":\"local\"' >> \"$dir/findings.jsonl\""
+    );
+    let fx = Fixture::with_index("schema-v4-fr2", &[("checkpoint_every", "10")]);
+    fx.chain();
+    fx.write_plan(&[
+        json!({"outcome": "done"}),
+        json!({"outcome": "done", "inner": "red"}),
+        json!({"outcome": "done"}),
+        json!({"outcome": "checkpoint"}),
+        json!({"outcome": "polish", "sh": findings_sh}),
+    ]);
+    let out = factory(&fx, &["run", "001", "--budget", "70000000", "--foreground"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stdout(&out));
+    let id = only_run_id(&fx);
+    let store = db(&fx);
+    let findings = store.findings_for_run(&id).unwrap();
+    assert_eq!(findings.len(), 2, "{findings:?}");
+    assert_eq!(
+        (
+            findings[0].severity.as_str(),
+            findings[0].category.as_str(),
+            findings[0].disposition.as_str()
+        ),
+        ("high", "test-gap", "fixed")
+    );
+    assert_eq!(findings[1].disposition, "parked");
+
+    let report_json = stdout(&factory(&fx, &["report", &id, "--json"]));
+    let v: Value = serde_json::from_str(&report_json).unwrap();
+    let weighted = v["weighted_tokens"].as_u64().unwrap();
+    let copy = tempfile::tempdir().unwrap();
+    assert!(
+        std::process::Command::new("cp")
+            .arg("-a")
+            .arg(data_dir(&fx).join("."))
+            .arg(copy.path())
+            .status()
+            .unwrap()
+            .success()
+    );
+    downgrade_store_to_v3(&copy.path().join("factory.db"));
+    let before = report_json.clone();
+    let migrated = {
+        let out = fx
+            .command(BIN)
+            .env("FACTORY_DATA_DIR", copy.path())
+            .args(["report", &id, "--json"])
+            .output()
+            .unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        stdout(&out)
+    };
+    assert_eq!(before, migrated);
+    let v2: Value = serde_json::from_str(&migrated).unwrap();
+    assert_eq!(v2["weighted_tokens"], weighted);
+    assert_eq!(
+        Db::open(&copy.path().join("factory.db"))
+            .unwrap()
+            .schema_version()
+            .unwrap(),
+        SCHEMA_VERSION
+    );
+
+    let gates = store.gates(&id).unwrap();
+    let driver = gates
+        .iter()
+        .find(|g| g.source == "driver" && g.kind == "checkpoint")
+        .unwrap();
+    assert!(!driver.red);
+    assert_eq!(driver.failure_class, None);
+    assert_eq!(driver.failure_sig, None);
+    let worker_red = gates
+        .iter()
+        .find(|g| g.source == "worker" && g.red)
+        .expect("a red worker gate");
+    assert_eq!(worker_red.failure_class.as_deref(), Some("test"));
+    assert!(
+        worker_red
+            .failure_sig
+            .as_ref()
+            .is_some_and(|s| !s.is_empty())
+    );
+
+    let types_gate = fx.path().join("types-gate.sh");
+    fs::write(
+        &types_gate,
+        "#!/bin/sh\necho 'error[E0308]: mismatched types'\nexit 1\n",
+    )
+    .unwrap();
+    fs::set_permissions(&types_gate, fs::Permissions::from_mode(0o755)).unwrap();
+    let types_out = fx.command(&types_gate).output().unwrap();
+    assert!(!types_out.status.success());
+    let repo = fx.path().canonicalize().unwrap();
+    let patterns = factory::docs::project::load(&repo)
+        .ok()
+        .flatten()
+        .map(|p| p.failure_patterns())
+        .unwrap_or_default();
+    let (class, sig) =
+        factory::learn::classify::classify_gate_failure(&types_out.stdout, &patterns, false);
+    assert_eq!(class, "types");
+    assert!(sig.contains("mismatched types"));
+    fs::write(
+        data_dir(&fx)
+            .join("runs")
+            .join(&id)
+            .join("gates/1-types.log"),
+        &types_out.stdout,
+    )
+    .unwrap();
+    store
+        .insert_gate(&GateInsert {
+            run_id: &id,
+            source: "driver",
+            kind: "checkpoint",
+            cmd: "./types-gate.sh",
+            red: true,
+            minutes: 0.0,
+            at: "then",
+            worker_id: None,
+            cached: false,
+            checkpoint: Some(1),
+            attempt: Some(2),
+            failure_class: Some(class.as_str()),
+            failure_sig: Some(sig.as_str()),
+        })
+        .unwrap();
+    assert!(
+        store
+            .gates(&id)
+            .unwrap()
+            .iter()
+            .any(|g| g.source == "driver" && g.red && g.failure_class.as_deref() == Some("types"))
+    );
+
+    let (fx3, id3) = subagent_run(
+        "schema-v4-no-findings-file",
+        json!({"outcome": "polish", "skip": ["findings"]}),
+    );
+    assert!(db(&fx3).findings_for_run(&id3).unwrap().is_empty());
+    assert!(
+        !data_dir(&fx3)
+            .join("runs")
+            .join(&id3)
+            .join("findings.jsonl")
+            .exists()
+    );
 }

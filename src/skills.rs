@@ -18,14 +18,15 @@ pub const LINKS_DIR: &str = ".agents/skills";
 pub const MANIFEST: &str = ".claude/skills/factory.toml";
 
 /// `_shared` is not one: it has no `SKILL.md`.
-pub const NAMES: [&str; 10] = [
-    "prd", "slice", "deliver", "polish", "gate", "harness", "harvest", "lanes", "prune", "ux",
+pub const NAMES: [&str; 11] = [
+    "prd", "slice", "deliver", "polish", "gate", "harness", "harvest", "lanes", "prune", "reflect",
+    "ux",
 ];
 
 /// Every folder `.agents/skills/` links: a skill's `../_shared/` must resolve there without canonicalizing.
-pub const LINK_DIRS: [&str; 11] = [
-    "prd", "slice", "deliver", "polish", "gate", "harness", "harvest", "lanes", "prune", "ux",
-    "_shared",
+pub const LINK_DIRS: [&str; 12] = [
+    "prd", "slice", "deliver", "polish", "gate", "harness", "harvest", "lanes", "prune", "reflect",
+    "ux", "_shared",
 ];
 
 pub const FILES: &[(&str, &str)] = &[
@@ -89,6 +90,10 @@ pub const FILES: &[(&str, &str)] = &[
     (
         "prune/references/rules.md",
         include_str!("../skills/prune/references/rules.md"),
+    ),
+    (
+        "reflect/SKILL.md",
+        include_str!("../skills/reflect/SKILL.md"),
     ),
     ("slice/SKILL.md", include_str!("../skills/slice/SKILL.md")),
     ("ux/SKILL.md", include_str!("../skills/ux/SKILL.md")),

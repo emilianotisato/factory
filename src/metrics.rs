@@ -559,18 +559,29 @@ pub fn record_exit(run: &Run, worker_id: i64, summary: &Summary) -> Result<()> {
             continue;
         }
         let next = summary.tool_uses.get(i + 1);
+        let red = is_red(t);
+        let failure = if red {
+            let head = t.result_head.as_deref().unwrap_or("");
+            let (class, sig) =
+                crate::learn::classify::classify_gate_failure(head.as_bytes(), &[], false);
+            (Some(class), Some(sig))
+        } else {
+            (None, None)
+        };
         db.insert_gate(&GateInsert {
             run_id,
             source: "worker",
             kind: "slice",
             cmd: command(t),
-            red: is_red(t),
+            red,
             minutes: minutes(t, next),
             at: t.ts.as_deref().unwrap_or(&now),
             worker_id: Some(worker_id),
             cached: false,
             checkpoint: None,
             attempt: None,
+            failure_class: failure.0.as_deref(),
+            failure_sig: failure.1.as_deref(),
         })?;
     }
     Ok(())

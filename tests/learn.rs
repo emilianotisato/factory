@@ -1,0 +1,711 @@
+#[path = "harness/mod.rs"]
+mod harness;
+
+use std::fs;
+use std::path::PathBuf;
+use std::process::Output;
+
+use factory::db::{Db, FindingInsert, GateInsert, LogEntryRow, RetroStepRow};
+use harness::Fixture;
+use rusqlite::params;
+use serde_json::Value;
+
+const BIN: &str = env!("CARGO_BIN_EXE_factory");
+
+fn data_dir(fx: &Fixture) -> PathBuf {
+    PathBuf::from(&fx.env()["FACTORY_DATA_DIR"])
+}
+
+fn learn(fx: &Fixture, args: &[&str]) -> Output {
+    fx.command(BIN).arg("learn").args(args).output().unwrap()
+}
+
+fn seed_run(db: &Db, id: &str, repo: &str) {
+    seed_run_at(db, id, repo, "2026-11-28T00:00:00Z");
+}
+
+fn seed_run_at(db: &Db, id: &str, repo: &str, started_at: &str) {
+    db.conn()
+        .execute(
+            "INSERT INTO runs (id, repo, feature, branch, started_at, finished_at, phase, budget_weighted_tokens)
+             VALUES (?1, ?2, '001', NULL, ?3, '2026-11-28T01:00:00Z', 'finished', 1000000)",
+            params![id, repo, started_at],
+        )
+        .unwrap();
+}
+
+fn ts_after(created: &str, secs: u64) -> String {
+    let base = factory::clock::from_rfc3339(created).expect("proposal created_at");
+    factory::clock::rfc3339(base + secs)
+}
+
+fn red_gate(db: &Db, run_id: &str, class: &str) {
+    db.insert_gate(&GateInsert {
+        run_id,
+        source: "driver",
+        kind: "checkpoint",
+        cmd: "gate",
+        red: true,
+        minutes: 1.0,
+        at: "2026-11-28T00:00:00Z",
+        worker_id: None,
+        cached: false,
+        checkpoint: Some(1),
+        attempt: Some(1),
+        failure_class: Some(class),
+        failure_sig: None,
+    })
+    .unwrap();
+}
+
+fn block_event(question: &str, block_id: &str) -> String {
+    serde_json::json!({
+        "kind": "checkpoint_blocked",
+        "n": 1,
+        "block_id": block_id,
+        "question": question,
+    })
+    .to_string()
+}
+
+fn answer_event(id: &str, text: &str) -> String {
+    serde_json::json!({
+        "kind": "block_answered",
+        "id": id,
+        "text": text,
+    })
+    .to_string()
+}
+
+#[test]
+fn learn_detects_scoped_scars_enforces_cap_and_is_silent_when_clean() {
+    let fx = Fixture::new("learn-detect");
+    let repo_a = fx.path().canonicalize().unwrap();
+    let repo_a_s = repo_a.to_string_lossy().to_string();
+    let tmp_b = tempfile::TempDir::new().unwrap();
+    let repo_b = tmp_b.path().canonicalize().unwrap();
+    fs::create_dir_all(repo_b.join("docs/features/001-other")).unwrap();
+    let repo_b_s = repo_b.to_string_lossy().to_string();
+    let db = Db::open(&data_dir(&fx).join("factory.db")).unwrap();
+
+    seed_run(&db, "run-clean-a", &repo_a_s);
+    seed_run(&db, "run-clean-b", &repo_b_s);
+    let clean = learn(&fx, &["--no-sync"]);
+    assert!(clean.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&clean.stdout).trim(),
+        "no signals above threshold"
+    );
+
+    for (i, (repo, prefix)) in [(&repo_a_s, "run-a"), (&repo_b_s, "run-b")]
+        .iter()
+        .enumerate()
+    {
+        for j in 0..3 {
+            let run = format!("{prefix}-blk-{j}");
+            seed_run(&db, &run, repo);
+            db.insert_event(
+                &run,
+                i as u64 * 10 + j as u64,
+                "2026-11-28T00:00:00Z",
+                "checkpoint_blocked",
+                &block_event("unauthorized test change", &format!("blk-{i}-{j}")),
+            )
+            .unwrap();
+        }
+    }
+    for i in 0..5 {
+        let run = if i < 3 {
+            format!("run-a-blk-{i}")
+        } else {
+            format!("run-b-blk-{}", i - 3)
+        };
+        let blk = if i < 3 {
+            format!("blk-0-{i}")
+        } else {
+            format!("blk-1-{}", i - 3)
+        };
+        db.insert_event(
+            &run,
+            100 + i as u64,
+            "2026-11-28T00:00:00Z",
+            "block_answered",
+            &answer_event(&blk, "allow"),
+        )
+        .unwrap();
+    }
+    for (n, run) in [1, 2, 3]
+        .iter()
+        .zip(["run-repeat-1", "run-repeat-2", "run-repeat-3"])
+    {
+        seed_run(&db, run, &repo_a_s);
+        db.insert_event(
+            run,
+            1,
+            "2026-11-28T00:00:00Z",
+            "checkpoint_blocked",
+            &block_event(
+                &format!("gate red three times at checkpoint {n}: err"),
+                &format!("rpt-{n}"),
+            ),
+        )
+        .unwrap();
+    }
+
+    let blocked = learn(&fx, &["--no-sync", "--json"]);
+    assert!(blocked.status.success());
+    let v: Value = serde_json::from_slice(&blocked.stdout).unwrap();
+    let scars = v["scars"].as_array().unwrap();
+    let rubber = scars
+        .iter()
+        .find(|s| s["detector"] == "rubber_stamp_guard" && s["scope"] == "factory")
+        .expect("factory rubber_stamp_guard");
+    assert!(rubber["repos"].as_array().unwrap().len() >= 2);
+    let stamp_refs: Vec<&str> = rubber["evidence_refs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x.as_str().unwrap())
+        .collect();
+    assert!(stamp_refs.iter().any(|r| r.contains("run-a")));
+    assert!(stamp_refs.iter().any(|r| r.contains("run-b")));
+    let repeat = scars
+        .iter()
+        .find(|s| s["detector"] == "block_repeat")
+        .expect("block_repeat");
+    assert!(
+        repeat["title"]
+            .as_str()
+            .unwrap()
+            .to_ascii_lowercase()
+            .contains("gate red three times")
+            || repeat["detail"].as_str().unwrap().contains("3")
+    );
+
+    for i in 0..5 {
+        let run = format!("run-gate-{i}");
+        seed_run(&db, &run, &repo_a_s);
+        db.insert_gate(&GateInsert {
+            run_id: &run,
+            source: "driver",
+            kind: "checkpoint",
+            cmd: "gate",
+            red: true,
+            minutes: 1.0,
+            at: "2026-11-28T00:00:00Z",
+            worker_id: None,
+            cached: false,
+            checkpoint: Some(1),
+            attempt: Some(1),
+            failure_class: Some("test"),
+            failure_sig: None,
+        })
+        .unwrap();
+    }
+    let gated = learn(
+        &fx,
+        &["--repo", repo_a.to_str().unwrap(), "--no-sync", "--json"],
+    );
+    assert!(gated.status.success());
+    let gv: Value = serde_json::from_slice(&gated.stdout).unwrap();
+    let rate = gv["scars"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["detector"] == "gate_red_rate" && s["scope"] == "project")
+        .expect("project gate_red_rate");
+    assert!(rate["repos"].as_array().unwrap().iter().any(|r| {
+        r.as_str()
+            .unwrap()
+            .contains(repo_a.file_name().unwrap().to_str().unwrap())
+            || repo_eq_paths(r.as_str().unwrap(), &repo_a_s)
+    }));
+
+    let fx2 = Fixture::new("learn-cap");
+    let ra = fx2.path().canonicalize().unwrap();
+    let ra_s = ra.to_string_lossy().to_string();
+    let tmp_rb = tempfile::TempDir::new().unwrap();
+    let rb = tmp_rb.path().canonicalize().unwrap();
+    fs::create_dir_all(rb.join("docs/features/002-x")).unwrap();
+    let rb_s = rb.to_string_lossy().to_string();
+    let db2 = Db::open(&data_dir(&fx2).join("factory.db")).unwrap();
+
+    for i in 0..5 {
+        let run = format!("cap-gate-{i}");
+        seed_run(&db2, &run, &ra_s);
+        db2.insert_gate(&GateInsert {
+            run_id: &run,
+            source: "driver",
+            kind: "checkpoint",
+            cmd: "gate",
+            red: true,
+            minutes: 1.0,
+            at: "2026-11-28T00:00:00Z",
+            worker_id: None,
+            cached: false,
+            checkpoint: Some(1),
+            attempt: Some(1),
+            failure_class: Some("test"),
+            failure_sig: None,
+        })
+        .unwrap();
+    }
+
+    for j in 0..5_u64 {
+        let run = format!("cap-rubber-a-{j}");
+        seed_run(&db2, &run, &ra_s);
+        db2.insert_event(
+            &run,
+            j,
+            "2026-11-28T00:00:00Z",
+            "checkpoint_blocked",
+            &block_event("unauthorized test change", &format!("cr-a-{j}")),
+        )
+        .unwrap();
+        db2.insert_event(
+            &run,
+            10 + j,
+            "2026-11-28T00:00:00Z",
+            "block_answered",
+            &answer_event(&format!("cr-a-{j}"), "allow"),
+        )
+        .unwrap();
+    }
+    seed_run(&db2, "cap-rubber-b-0", &rb_s);
+    db2.insert_event(
+        "cap-rubber-b-0",
+        1,
+        "2026-11-28T00:00:00Z",
+        "checkpoint_blocked",
+        &block_event("unauthorized test change", "cr-b-0"),
+    )
+    .unwrap();
+
+    let run_f = "cap-find";
+    seed_run(&db2, run_f, &ra_s);
+    db2.replace_run_findings(
+        run_f,
+        &(0..3)
+            .map(|i| FindingInsert {
+                repo: ra_s.clone(),
+                feature: "001".into(),
+                severity: "high".into(),
+                source: "review".into(),
+                category: "logic".into(),
+                file: Some(format!("src/a{i}.rs")),
+                disposition: "open".into(),
+                summary: format!("finding {i}"),
+            })
+            .collect::<Vec<_>>(),
+    )
+    .unwrap();
+
+    let entries: Vec<LogEntryRow> = (0..3)
+        .map(|i| LogEntryRow {
+            repo: ra_s.clone(),
+            feature: "001".into(),
+            entry_id: format!("e{i}"),
+            kind: "review".into(),
+            ts: "2026-11-28T00:00:00Z".into(),
+            slice: None,
+            phase: None,
+            flag: None,
+            ref_id: Some(format!("r{i}")),
+            verdict: Some("changed".into()),
+            title: format!("overturn {i}"),
+            body: String::new(),
+        })
+        .collect();
+    db2.replace_feature_log_entries(&ra_s, "001", &entries)
+        .unwrap();
+
+    for feat in ["001", "002", "003"] {
+        db2.replace_feature_retro_steps(
+            &ra_s,
+            feat,
+            &[RetroStepRow {
+                repo: ra_s.clone(),
+                feature: feat.into(),
+                step: "Inner loop".into(),
+                verdict: "tune".into(),
+                cost: "1".into(),
+                caught: "x".into(),
+            }],
+        )
+        .unwrap();
+    }
+
+    let big_parts = serde_json::json!([
+        {"section": "Slice", "chars": 60_000},
+        {"section": "Slice", "chars": 60_000},
+        {"section": "Slice", "chars": 60_000},
+    ])
+    .to_string();
+    for i in 0..3 {
+        let run = format!("cap-pack-{i}");
+        seed_run(&db2, &run, &ra_s);
+        let wid = db2
+            .insert_worker(
+                &run,
+                "build",
+                Some(1),
+                None,
+                &format!("s{i}"),
+                "m",
+                "high",
+                "2026-11-28T00:00:00Z",
+            )
+            .unwrap();
+        db2.conn()
+            .execute(
+                "UPDATE workers SET pack_parts = ?2 WHERE id = ?1",
+                params![wid, big_parts],
+            )
+            .unwrap();
+    }
+
+    let capped = learn(
+        &fx2,
+        &["--repo", ra.to_str().unwrap(), "--no-sync", "--json"],
+    );
+    assert!(capped.status.success());
+    let cv: Value = serde_json::from_slice(&capped.stdout).unwrap();
+    let list = cv["scars"].as_array().unwrap();
+    assert_eq!(list.len(), 3);
+    let detectors: Vec<&str> = list
+        .iter()
+        .map(|s| s["detector"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        detectors,
+        [
+            "rubber_stamp_guard",
+            "gate_red_rate",
+            "pack_or_telemetry_anomaly"
+        ]
+    );
+    let all = learn(
+        &fx2,
+        &[
+            "--repo",
+            ra.to_str().unwrap(),
+            "--no-sync",
+            "--json",
+            "--all",
+        ],
+    );
+    assert!(all.status.success());
+    let av: Value = serde_json::from_slice(&all.stdout).unwrap();
+    let all_scars = av["scars"].as_array().unwrap();
+    let kinds: std::collections::BTreeSet<&str> = all_scars
+        .iter()
+        .map(|s| s["detector"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds.len(), 6);
+    for want in [
+        "gate_red_rate",
+        "rubber_stamp_guard",
+        "finding_blind_spot",
+        "review_signal",
+        "retro_tune_cluster",
+        "pack_or_telemetry_anomaly",
+    ] {
+        assert!(kinds.contains(want), "missing {want}");
+    }
+}
+
+fn repo_eq_paths(a: &str, b: &str) -> bool {
+    let pa = std::path::absolute(a).ok();
+    let pb = std::path::absolute(b).ok();
+    match (pa, pb) {
+        (Some(x), Some(y)) => x == y,
+        _ => a == b,
+    }
+}
+
+#[test]
+fn learn_proposals_evaluate_binary_invariants_and_prose_kill_switch() {
+    let fx = Fixture::new("learn-proposals");
+    let repo = fx.path().canonicalize().unwrap();
+    let repo_s = repo.to_string_lossy().to_string();
+    let db = Db::open(&data_dir(&fx).join("factory.db")).unwrap();
+
+    seed_run_at(&db, "pre-1", &repo_s, "2026-11-28T00:00:00Z");
+    seed_run_at(&db, "pre-2", &repo_s, "2026-11-28T00:00:01Z");
+    red_gate(&db, "pre-1", "test");
+    red_gate(&db, "pre-1", "test");
+    red_gate(&db, "pre-2", "test");
+
+    let bad = learn(
+        &fx,
+        &[
+            "propose",
+            "--scope",
+            "nope",
+            "--tier",
+            "guardrail",
+            "--title",
+            "x",
+            "--invariant",
+            "gate_red_class:test",
+            "--repo",
+            repo.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(bad.status.code(), Some(1));
+
+    let bad_inv = learn(
+        &fx,
+        &[
+            "propose",
+            "--scope",
+            "project",
+            "--tier",
+            "guardrail",
+            "--title",
+            "x",
+            "--invariant",
+            "nope:bad",
+            "--repo",
+            repo.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(bad_inv.status.code(), Some(1));
+
+    let propose = learn(
+        &fx,
+        &[
+            "propose",
+            "--scope",
+            "project",
+            "--tier",
+            "guardrail",
+            "--title",
+            "fix test",
+            "--invariant",
+            "gate_red_class:test",
+            "--repo",
+            repo.to_str().unwrap(),
+        ],
+    );
+    assert!(propose.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&propose.stdout).trim(),
+        "proposal #1"
+    );
+    let row = db.proposal(1).unwrap().unwrap();
+    assert_eq!(row.baseline_runs, 2);
+    assert_eq!(row.baseline_hits, 3);
+
+    let prose = learn(
+        &fx,
+        &[
+            "propose",
+            "--scope",
+            "project",
+            "--tier",
+            "prose",
+            "--title",
+            "styling note",
+            "--invariant",
+            "custom:rule-a",
+            "--repo",
+            repo.to_str().unwrap(),
+        ],
+    );
+    assert!(prose.status.success());
+
+    assert!(
+        learn(
+            &fx,
+            &[
+                "propose",
+                "--scope",
+                "project",
+                "--tier",
+                "guardrail",
+                "--title",
+                "overturn track",
+                "--invariant",
+                "overturn_class:overturn",
+                "--repo",
+                repo.to_str().unwrap(),
+            ],
+        )
+        .status
+        .success()
+    );
+
+    assert!(
+        learn(
+            &fx,
+            &[
+                "propose",
+                "--scope",
+                "project",
+                "--tier",
+                "guardrail",
+                "--title",
+                "retro track",
+                "--invariant",
+                "retro_tune_step:Inner loop",
+                "--repo",
+                repo.to_str().unwrap(),
+            ],
+        )
+        .status
+        .success()
+    );
+
+    let fail_prop = learn(
+        &fx,
+        &[
+            "propose",
+            "--scope",
+            "project",
+            "--tier",
+            "guardrail",
+            "--title",
+            "fail track",
+            "--invariant",
+            "gate_red_class:failonly",
+            "--repo",
+            repo.to_str().unwrap(),
+        ],
+    );
+    assert!(fail_prop.status.success());
+    let fail_id = db
+        .proposals(Some("active"))
+        .unwrap()
+        .into_iter()
+        .find(|p| p.title == "fail track")
+        .unwrap()
+        .id;
+    let fail_created = db.proposal(fail_id).unwrap().unwrap().created_at.clone();
+    seed_run_at(&db, "fail-only", &repo_s, &ts_after(&fail_created, 1));
+    db.insert_gate(&GateInsert {
+        run_id: "fail-only",
+        source: "driver",
+        kind: "checkpoint",
+        cmd: "gate",
+        red: true,
+        minutes: 1.0,
+        at: "2026-11-28T00:00:00Z",
+        worker_id: None,
+        cached: false,
+        checkpoint: Some(1),
+        attempt: Some(1),
+        failure_class: Some("failonly"),
+        failure_sig: None,
+    })
+    .unwrap();
+    let fail_early = learn(&fx, &["check", "--json"]);
+    let fail_vec: Vec<Value> = serde_json::from_slice(&fail_early.stdout).unwrap();
+    let early = fail_vec
+        .iter()
+        .find(|p| p["title"] == "fail track")
+        .expect("fail proposal");
+    assert_eq!(early["verdict"], "fail_now");
+    assert_eq!(early["hits_since"], 1);
+    assert_eq!(early["elapsed_runs"], 1);
+
+    let created = db.proposal(1).unwrap().unwrap().created_at.clone();
+    for i in 0..5 {
+        seed_run_at(
+            &db,
+            &format!("clean-{i}"),
+            &repo_s,
+            &ts_after(&created, i as u64 + 1),
+        );
+    }
+
+    let overturn_created = db.proposal(3).unwrap().unwrap().created_at.clone();
+    let review_ts = ts_after(&overturn_created, 2);
+    db.replace_feature_log_entries(
+        &repo_s,
+        "001",
+        &[
+            LogEntryRow {
+                repo: repo_s.clone(),
+                feature: "001".into(),
+                entry_id: "overturn-anchor".into(),
+                kind: "decision".into(),
+                ts: overturn_created.clone(),
+                slice: None,
+                phase: Some("ship".into()),
+                flag: None,
+                ref_id: None,
+                verdict: None,
+                title: "overturn anchor".into(),
+                body: String::new(),
+            },
+            LogEntryRow {
+                repo: repo_s.clone(),
+                feature: "001".into(),
+                entry_id: "rev-post".into(),
+                kind: "review".into(),
+                ts: review_ts,
+                slice: None,
+                phase: None,
+                flag: None,
+                ref_id: Some("overturn-anchor".into()),
+                verdict: Some("changed".into()),
+                title: "review note".into(),
+                body: String::new(),
+            },
+        ],
+    )
+    .unwrap();
+
+    db.replace_feature_retro_steps(
+        &repo_s,
+        "001",
+        &[RetroStepRow {
+            repo: repo_s.clone(),
+            feature: "001".into(),
+            step: "Inner loop".into(),
+            verdict: "tune".into(),
+            cost: "1".into(),
+            caught: "x".into(),
+        }],
+    )
+    .unwrap();
+
+    let check = learn(&fx, &["check", "--json"]);
+    assert!(check.status.success());
+    let due: Vec<Value> = serde_json::from_slice(&check.stdout).unwrap();
+    let guard = due
+        .iter()
+        .find(|p| p["id"] == 1)
+        .expect("guardrail proposal");
+    assert_eq!(guard["verdict"], "pass_due");
+    assert_eq!(guard["hits_since"], 0);
+    let prose_row = due
+        .iter()
+        .find(|p| p["tier"] == "prose")
+        .expect("prose proposal");
+    assert_eq!(prose_row["verdict"], "prose_review_due");
+
+    let overturn = due.iter().find(|p| p["title"] == "overturn track").unwrap();
+    assert!(overturn["hits_since"].as_i64().unwrap() >= 1);
+
+    let retro = due.iter().find(|p| p["title"] == "retro track").unwrap();
+    assert!(retro["hits_since"].as_i64().unwrap() >= 1);
+
+    let close = learn(
+        &fx,
+        &["close", "2", "--status", "pruned", "--note", "removed rule"],
+    );
+    assert!(close.status.success());
+    assert_eq!(db.proposal(2).unwrap().unwrap().status, "pruned");
+
+    let after_check = learn(&fx, &["check", "--json"]);
+    let after: Vec<Value> = serde_json::from_slice(&after_check.stdout).unwrap();
+    assert!(after.iter().all(|p| p["id"] != 2));
+
+    let default = learn(&fx, &["--no-sync", "--json"]);
+    let dv: Value = serde_json::from_slice(&default.stdout).unwrap();
+    let dp = dv["due_proposals"].as_array().unwrap();
+    assert!(dp.iter().all(|p| p["id"].as_i64() != Some(2)));
+    assert!(!dp.is_empty());
+}

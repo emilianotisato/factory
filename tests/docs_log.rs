@@ -4,11 +4,15 @@ mod harness;
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::Write;
+use std::path::PathBuf;
 use std::process::{Output, Stdio};
 
+use factory::db::{Db, GateInsert, ToolCallInsert};
 use factory::docs::Status;
 use factory::docs::log::Entry;
 use harness::{FEATURE_DIR, Fixture, fixture_src};
+use rusqlite::params;
+use serde_json::Value;
 
 fn docs_stdin(fx: &Fixture, args: &[&str], stdin: &str) -> Output {
     let mut child = fx
@@ -341,4 +345,312 @@ fn a_log_without_covers_keeps_the_high_water_rule() {
             .collect::<Vec<_>>(),
         [(1, Some(5), true), (2, Some(7), true)]
     );
+}
+
+const BIN: &str = env!("CARGO_BIN_EXE_factory");
+
+fn data_dir(fx: &Fixture) -> PathBuf {
+    PathBuf::from(&fx.env()["FACTORY_DATA_DIR"])
+}
+
+fn learn(fx: &Fixture, args: &[&str]) -> Output {
+    fx.command(BIN).arg("learn").args(args).output().unwrap()
+}
+
+fn count_rows(db: &Db, table: &str) -> i64 {
+    db.conn()
+        .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
+        .unwrap()
+}
+
+fn seed_finished_run(db: &Db, id: &str, repo: &str, feature: &str) {
+    db.conn()
+        .execute(
+            "INSERT INTO runs (id, repo, feature, branch, started_at, finished_at, phase, budget_weighted_tokens)
+             VALUES (?1, ?2, ?3, NULL, '2026-11-28T00:00:00Z', '2026-11-28T01:00:00Z', 'finished', 1000000)",
+            params![id, repo, feature],
+        )
+        .unwrap();
+}
+
+#[test]
+fn learn_sync_is_idempotent_backfills_log_retro_gates_and_live_hooks_never_fail() {
+    let fx = Fixture::new("learn-sync-idempotent");
+    let repo = fx.path().canonicalize().unwrap();
+    let repo_s = repo.to_string_lossy().to_string();
+    let arch = repo.join("docs/archive/002-archived-sample");
+    fs::create_dir_all(&arch).unwrap();
+    for (dir, decisions) in [(repo.join(FEATURE_DIR), 2_u32), (arch.clone(), 1_u32)] {
+        fs::write(
+            dir.join("log.jsonl"),
+            r#"{"id":"AD-1","kind":"decision","title":"d","body":"b","flag":"decide","ts":"2026-11-28T00:00:00Z"}
+{"kind":"review","ref":"AD-1","verdict":"kept","title":"k","body":"","ts":"2026-11-28T00:00:00Z"}
+{"kind":"review","ref":"AD-2","verdict":"changed","title":"c","body":"","ts":"2026-11-28T00:00:00Z"}
+{"kind":"block","title":"blk","body":"","ts":"2026-11-28T00:00:00Z"}
+"#,
+        )
+        .unwrap();
+        fs::write(
+            dir.join("retro.md"),
+            "## Cost vs catch\n\n| Step | Cost | Caught | Verdict |\n|---|---|---|---|\n\
+| Inner loop, per slice | 2 × 1 min | nothing | keep |\n\
+| prune | 0 | nothing | cut |\n",
+        )
+        .unwrap();
+        let _ = decisions;
+    }
+    let db = Db::open(&data_dir(&fx).join("factory.db")).unwrap();
+    let run_id = "001-20261128-learn";
+    seed_finished_run(&db, run_id, &repo_s, "001");
+    fs::create_dir_all(data_dir(&fx).join("runs").join(run_id).join("gates")).unwrap();
+    fs::write(
+        data_dir(&fx)
+            .join("runs")
+            .join(run_id)
+            .join("gates/1-1.log"),
+        "FAIL tests/foo.rs: assertion failed\n",
+    )
+    .unwrap();
+    db.insert_gate(&GateInsert {
+        run_id,
+        source: "driver",
+        kind: "checkpoint",
+        cmd: "./gate.sh",
+        red: true,
+        minutes: 1.0,
+        at: "2026-11-28T00:00:00Z",
+        worker_id: None,
+        cached: false,
+        checkpoint: Some(1),
+        attempt: Some(1),
+        failure_class: None,
+        failure_sig: None,
+    })
+    .unwrap();
+
+    let repo_arg = repo.to_str().unwrap();
+    let o = learn(&fx, &["sync", "--repo", repo_arg, "--json"]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert!(v["log_entries"].as_u64().unwrap() >= 8);
+    assert!(v["retro_steps"].as_u64().unwrap() >= 4);
+    assert_eq!(v["gates_classified"], 1);
+    let logs_after = count_rows(&db, "log_entries");
+    let steps_after = count_rows(&db, "retro_steps");
+
+    let o2 = learn(&fx, &["sync", "--repo", repo_arg, "--json"]);
+    assert!(o2.status.success());
+    assert_eq!(count_rows(&db, "log_entries"), logs_after);
+    assert_eq!(count_rows(&db, "retro_steps"), steps_after);
+
+    fx.docs(&[
+        "log",
+        "add",
+        "001",
+        "--kind",
+        "review",
+        "--verdict",
+        "changed",
+        "--ref",
+        "AD-1",
+        "--title",
+        "override",
+    ]);
+    let rows: i64 = db
+        .conn()
+        .query_row(
+            "SELECT count(*) FROM log_entries WHERE repo = ?1 AND title = 'override'",
+            params![repo_s],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(rows, 1);
+
+    let bad_db = data_dir(&fx).join("not-a-dir");
+    fs::write(&bad_db, "x").unwrap();
+    let o3 = fx
+        .command(BIN)
+        .env("FACTORY_DATA_DIR", &bad_db)
+        .args([
+            "docs", "log", "add", "001", "--kind", "note", "--title", "live",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        o3.status.success(),
+        "{}",
+        String::from_utf8_lossy(&o3.stderr)
+    );
+    let err = String::from_utf8_lossy(&o3.stderr);
+    assert!(err.contains("learn sync:"), "{err}");
+}
+
+#[test]
+fn learn_sync_repairs_historical_cursor_completed_at_ms_rows() {
+    let fx = Fixture::new("learn-sync-cursor");
+    let repo = fx.path().canonicalize().unwrap();
+    let db = Db::open(&data_dir(&fx).join("factory.db")).unwrap();
+    let cursor_stream = [
+        r#"{"type":"tool_call","subtype":"completed","call_id":"c1","tool_call":{"completedAtMs":1,"shellToolCall":{"args":{"command":"cargo test"},"result":{"success":{"stdout":"ok","exitCode":0}}}}}"#,
+        r#"{"type":"tool_call","subtype":"completed","call_id":"c2","tool_call":{"readToolCall":{"args":{"path":"/a.rs"},"result":{"success":{}}}}}"#,
+        r#"{"type":"tool_call","subtype":"completed","call_id":"c3","tool_call":{"editToolCall":{"args":{"path":"/b.rs"},"result":{"success":{}}}}}"#,
+        r#"{"type":"assistant","message":{"content":[{"type":"text","text":"ok"}]},"model_call_id":"mc-1"}"#,
+        r#"{"type":"result","subtype":"success","is_error":false,"duration_ms":10,"usage":{"inputTokens":1,"outputTokens":1}}"#,
+    ]
+    .join("\n");
+
+    let run_mix = "001-20261128-mix";
+    let run_skip = "001-20261128-skip";
+    let repo_s = repo.to_string_lossy().to_string();
+    for id in [run_mix, run_skip] {
+        seed_finished_run(&db, id, &repo_s, "001");
+    }
+
+    let claude = db
+        .insert_worker(
+            run_mix,
+            "build",
+            Some(1),
+            None,
+            "claude-sess",
+            "opus",
+            "high",
+            "2026-11-28T00:00:00Z",
+        )
+        .unwrap();
+    db.set_worker_provider(claude, "claude").unwrap();
+    db.conn()
+        .execute(
+            "UPDATE workers SET ended_at = '2026-11-28T01:00:00Z', sub_output = 999 WHERE id = ?1",
+            [claude],
+        )
+        .unwrap();
+    db.insert_tool_calls(&[ToolCallInsert {
+        run_id: run_mix,
+        worker_id: claude,
+        seq: 1,
+        tool: "Read",
+        kind: "read",
+        result_chars: Some(10),
+        target_hash: "h-claude",
+        repeat_in_worker: false,
+        repeat_in_run: false,
+        ts: None,
+        label_followup: None,
+        label_expanded: None,
+        pack_doc: false,
+        in_subagent: false,
+    }])
+    .unwrap();
+
+    let cursor = db
+        .insert_worker(
+            run_mix,
+            "build",
+            Some(1),
+            None,
+            "cursor-sess",
+            "composer",
+            "high",
+            "2026-11-28T00:00:00Z",
+        )
+        .unwrap();
+    db.set_worker_provider(cursor, "cursor").unwrap();
+    db.conn()
+        .execute(
+            "UPDATE workers SET ended_at = '2026-11-28T01:00:00Z' WHERE id = ?1",
+            [cursor],
+        )
+        .unwrap();
+    db.insert_tool_calls(&[ToolCallInsert {
+        run_id: run_mix,
+        worker_id: cursor,
+        seq: 1,
+        tool: "CompletedAtMs",
+        kind: "other",
+        result_chars: None,
+        target_hash: "bad",
+        repeat_in_worker: false,
+        repeat_in_run: false,
+        ts: None,
+        label_followup: None,
+        label_expanded: None,
+        pack_doc: false,
+        in_subagent: false,
+    }])
+    .unwrap();
+    let workers_dir = data_dir(&fx).join("runs").join(run_mix).join("workers");
+    fs::create_dir_all(&workers_dir).unwrap();
+    fs::write(workers_dir.join("cursor-sess.jsonl"), &cursor_stream).unwrap();
+
+    let cursor2 = db
+        .insert_worker(
+            run_skip,
+            "build",
+            Some(1),
+            None,
+            "cursor-missing",
+            "composer",
+            "high",
+            "2026-11-28T00:00:00Z",
+        )
+        .unwrap();
+    db.set_worker_provider(cursor2, "cursor").unwrap();
+    db.conn()
+        .execute(
+            "UPDATE workers SET ended_at = '2026-11-28T01:00:00Z' WHERE id = ?1",
+            [cursor2],
+        )
+        .unwrap();
+    db.insert_tool_calls(&[ToolCallInsert {
+        run_id: run_skip,
+        worker_id: cursor2,
+        seq: 1,
+        tool: "CompletedAtMs",
+        kind: "other",
+        result_chars: None,
+        target_hash: "bad2",
+        repeat_in_worker: false,
+        repeat_in_run: false,
+        ts: None,
+        label_followup: None,
+        label_expanded: None,
+        pack_doc: false,
+        in_subagent: false,
+    }])
+    .unwrap();
+
+    let o = learn(&fx, &["sync", "--repo", repo.to_str().unwrap(), "--json"]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(v["cursor_repaired"], 1);
+    assert_eq!(v["cursor_skipped"], 1);
+
+    let mix_tools: Vec<String> = db
+        .tool_calls(run_mix)
+        .unwrap()
+        .into_iter()
+        .filter(|t| t.worker_id == cursor)
+        .map(|t| t.tool)
+        .collect();
+    assert_eq!(mix_tools, ["Bash", "Read", "Edit"]);
+    let cursor_row = db
+        .workers(run_mix)
+        .unwrap()
+        .into_iter()
+        .find(|w| w.id == cursor)
+        .unwrap();
+    assert!(cursor_row.num_turns.unwrap_or(0) > 0);
+
+    let claude_row = db
+        .workers(run_mix)
+        .unwrap()
+        .into_iter()
+        .find(|w| w.id == claude)
+        .unwrap();
+    assert_eq!(claude_row.sub_output, Some(999));
+
+    let skip_tools = db.tool_calls(run_skip).unwrap();
+    assert_eq!(skip_tools.len(), 1);
+    assert_eq!(skip_tools[0].tool, "CompletedAtMs");
 }

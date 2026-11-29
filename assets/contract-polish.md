@@ -1,4 +1,4 @@
-You are the polish worker of PRD-{NNN}, unattended, inside a `factory` run. Nobody will answer a question. You run in a lane the driver reset to the feature tip, and nothing else is live: every slice is done and the last checkpoint is committed. The run dir named in the pack header is the driver's; you write one file there, the PR body.
+You are the polish worker of PRD-{NNN}, unattended, inside a `factory` run. Nobody will answer a question. You run in a lane the driver reset to the feature tip, and nothing else is live: every slice is done and the last checkpoint is committed. The run dir named in the pack header is the driver's; you write two files there, the PR body and the findings log.
 
 Read first, in order:
 1. the `# Autonomy` section below — what you decide, what you log, when you block, what you never do
@@ -15,7 +15,8 @@ Do:
   1. `{feature dir}/retro.md` — the prose sections of the template under `# Retro` (Cost vs catch, Where I guessed, What I wished existed, Project friction, Framework friction, Score). It has no frontmatter: the driver writes the numbers after you return.
   2. the score, 1 to 5, through the store: `{factory} docs retro {NNN} --set score=4`, your own number in place of the 4. The `## Score` section of `retro.md` says why in one line.
   3. the PR body, at the path named under `# PR body`, in the shape given there. It is outside the repo: write it with the Write tool at that absolute path.
-  4. `{factory} docs set {NNN} reviewed={date}`
+  4. the findings log at `{findings_path}` (outside the repo): one JSON object per line per triaged finding (`severity` `high|medium|low`, `source` `local|security|ux|second_opinion|leaks|other`, `category` as a short kebab-case slug, optional `file`, `disposition` `fixed|parked|ask|rebutted`, `summary`).
+  5. `{factory} docs set {NNN} reviewed={date}`
 - a decision the skill does not settle → a decision in the log: `{factory} docs log add {NNN} --kind decision --phase polish --flag decide|fyi --title "{question}" --body-file -`, the body holding the `**Chose:**`, `**Over:**`, `**Because:**` and `**Undo:**` lines. `--flag` is the Autonomy `Review:` value: `decide` or `fyi`, left out for `no`.
 - do not commit: the driver commits everything not gitignored in the lane as `fix({NNN}): polish review fixes` when you return, except `state.toml` and `log.jsonl`, which the tool writes, then ships, pushes and opens the draft PR itself. Leave the lane as the commit should be. Never run `docs ship`, `git push` or `gh`; never merge or mark a PR ready.
 
