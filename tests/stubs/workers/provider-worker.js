@@ -29,7 +29,7 @@ function isWorkerCall(provider, argv) {
   switch (provider) {
     case 'codex': return argv[0] === 'exec'
     case 'cursor': return argv.includes('--force')
-    case 'agy': return argv.includes('-p')
+    case 'agy': return argv.some((a) => a.startsWith('-p='))
     case 'opencode': return argv[0] === 'run'
   }
   return false
@@ -52,7 +52,10 @@ function promptFile(provider, argv) {
     }
   }
   if (provider === 'opencode') return flag(argv, '-f') ?? null
-  const m = /^Read and follow all instructions in (.+)\.$/.exec(argv[argv.length - 1] ?? '')
+  const raw = provider === 'agy'
+    ? (argv.find((a) => a.startsWith('-p=')) ?? '').slice(3)
+    : (argv[argv.length - 1] ?? '')
+  const m = /^Read and follow all instructions in (.+)\.$/.exec(raw)
   return m ? m[1] : null
 }
 
@@ -118,7 +121,6 @@ module.exports = function run(provider, argv) {
 
 // ── Claude stream → provider stream ─────────────────────────────────────────
 function translator(provider) {
-  if (provider === 'agy') return { line: (ev) => [ev], end: () => [] }
   const tools = new Map()
   let pending = null
   let resetsAt
@@ -132,6 +134,76 @@ function translator(provider) {
   const textOf = (ev) => (ev.message?.content ?? []).filter((b) => b.type === 'text').map((b) => b.text).join('\n')
   const resultsOf = (ev) => (ev.message?.content ?? []).filter((b) => b.type === 'tool_result')
   const output = (r) => (typeof r.content === 'string' ? r.content : JSON.stringify(r.content))
+
+  if (provider === 'agy') {
+    let step = 1
+    const toolMap = { Bash: 'run_command', Read: 'read_file', Edit: 'edit_file', Write: 'write_file', Grep: 'grep_search', Glob: 'find_by_name' }
+    const params = (t) => (t.name === 'Bash' ? { CommandLine: t.input.command } : t.input.file_path ? { Path: t.input.file_path } : t.input)
+    const message = (text, u) => {
+      const idx = step++
+      const usage = u ? { input_tokens: u.input_tokens ?? 0, output_tokens: u.output_tokens ?? 0, thinking_tokens: 0, cache_read_tokens: u.cache_read_input_tokens ?? 0, total_tokens: (u.input_tokens ?? 0) + (u.output_tokens ?? 0) } : undefined
+      return [
+        { event: 'step_update', step_update: { conversation_id: session, step_index: idx, state: 'ACTIVE', step_type: 'agent_response', text_delta: text } },
+        { event: 'step_update', step_update: { conversation_id: session, step_index: idx, state: 'DONE', step_type: 'agent_response', text_delta: '\n', ...(usage ? { usage } : {}) } },
+      ]
+    }
+    return {
+      line(ev) {
+        const out = []
+        if (ev.type === 'rate_limit_event') {
+          resetsAt = ev.rate_limit_info?.resetsAt
+          if (resetsAt) out.push({ event: 'rate_limit_event', rate_limit_info: { status: 'rejected', resetsAt } })
+          return out
+        }
+        if (ev.type !== 'result') out.push(...flush((t) => message(t)))
+        if (ev.type === 'system') {
+          session = ev.session_id
+          out.push({ event: 'init', conversation_id: session, init: { model: ev.model, cwd: ev.cwd, permission_mode: 'always-proceed' } })
+          out.push({ event: 'step_update', step_update: { conversation_id: session, step_index: 0, state: 'DONE', step_type: 'user_input' } })
+        } else if (ev.type === 'assistant') {
+          const text = textOf(ev)
+          if (text) pending = text
+          for (const b of ev.message.content) {
+            if (b.type !== 'tool_use') continue
+            const idx = step++
+            const name = toolMap[b.name] ?? b.name
+            const parameters = params(b)
+            tools.set(b.id, { idx, name, parameters })
+            out.push({ event: 'step_update', step_update: { conversation_id: session, step_index: idx, state: 'ACTIVE', step_type: 'tool', tool_name: name, tool_info: { name, parameters } } })
+          }
+        } else if (ev.type === 'user') {
+          for (const r of resultsOf(ev)) {
+            const t = tools.get(r.tool_use_id)
+            if (!t) continue
+            const tool_info = r.is_error
+              ? { name: t.name, parameters: t.parameters, error: { type: 'TOOL_ERROR', message: output(r) } }
+              : { name: t.name, parameters: t.parameters, output: output(r) }
+            out.push({ event: 'step_update', step_update: { conversation_id: session, step_index: t.idx, state: r.is_error ? 'ERROR' : 'DONE', step_type: 'tool', tool_name: t.name, tool_info } })
+          }
+        } else if (ev.type === 'result') {
+          pending = null
+          const u = ev.usage ?? {}
+          const usage = { input_tokens: u.input_tokens ?? 0, output_tokens: u.output_tokens ?? 0, thinking_tokens: 0, cache_read_tokens: u.cache_read_input_tokens ?? 0, total_tokens: (u.input_tokens ?? 0) + (u.output_tokens ?? 0) }
+          if (!ev.is_error && ev.result) out.push(...message(ev.result, u))
+          out.push({
+            event: 'result',
+            result: {
+              conversation_id: session ?? '',
+              status: ev.is_error ? 'ERROR' : 'SUCCESS',
+              response: ev.is_error ? '' : (ev.result ?? ''),
+              ...(ev.is_error ? { error: ev.result ?? '' } : {}),
+              duration_seconds: (ev.duration_ms ?? 0) / 1000,
+              num_turns: ev.num_turns ?? 1,
+              usage,
+              ...(ev.is_error && resetsAt ? { resets_at: resetsAt } : {}),
+            },
+          })
+        }
+        return out
+      },
+      end: () => flush((t) => message(t)),
+    }
+  }
 
   if (provider === 'codex') {
     let k = 0

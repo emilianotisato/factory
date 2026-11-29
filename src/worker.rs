@@ -355,7 +355,6 @@ pub fn provider_args(
         }
         Provider::Agy => {
             for s in [
-                "-p",
                 "--output-format",
                 "stream-json",
                 "--dangerously-skip-permissions",
@@ -364,7 +363,7 @@ pub fn provider_args(
             ] {
                 push(s);
             }
-            if let Some(e) = &cfg.effort {
+            if let Some(e) = Provider::agy_effort(&cfg.model, cfg.effort.as_deref()) {
                 push("--effort");
                 push(e);
             }
@@ -373,7 +372,7 @@ pub fn provider_args(
             }
             push("--add-dir");
             a.push(wdir.into());
-            a.push(read_prompt_line(prompt).into());
+            a.push(format!("-p={}", read_prompt_line(prompt)).into());
         }
         Provider::Opencode => {
             let model = match &cfg.effort {
