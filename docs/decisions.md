@@ -36,3 +36,10 @@ Standing calls that outlive the feature that raised them. Written during `/polis
 **Over:** a plain `fs::write`, which lets a reader in another process see a half-written file.
 **Because:** the driver, `factory stop` and `factory answer` are separate processes racing on the same files. One torn answer file once stopped every slice of a run, and the test stub failed CI on the same race.
 **Applies when:** adding any file the driver writes and later reads back.
+
+## Narrow the decide escalation bar
+
+**Chose:** flag an AD as `decide` only when it alters an external contract, public CLI/schema/file format, security boundary, or irreversible architecture; log routine internal implementation choices as `fyi` (or omit when obvious).
+**Over:** flagging most implementation choices as `decide`, which produced `213/230` (`93%`) kept-unchanged entries in `factory` and trained the owner to rubber-stamp review interviews.
+**Because:** review attention is scarce; noisy `decide` entries bury the few forks that actually deserve a human call.
+**Applies when:** builders or polish workers log architectural decisions (`AD-n`) in `log.jsonl`, or when editing build/review contract prompts.
