@@ -41,3 +41,31 @@ No leaks miss: plan-id discipline held; verdict `clean`.
 ## Score
 
 4/5 — slices and checkpoint were solid; polish cost was mostly cross-checking settled spec against well-founded low findings and tightening tests, not rework.
+
+## Numbers
+
+<!-- factory:numbers -->
+| role | workers | own | subagents | weighted | minutes | turns |
+|---|---:|---:|---:|---:|---:|---:|
+| build | 2 | 652179 | — | 652179 | 12 | 44 |
+| checkpoint | 1 | 111715 | — | 111715 | 1 | 87 |
+| polish | 1 | 244243 | — | 244243 | 2 | 162 |
+| total | 4 | 1008137 | — | 1008137 | 15 | 293 |
+
+Knobs: build agy:gemini-4-neon-high/high user · fix cursor:composer-2.5 user/default · checkpoint cursor:composer-2.5 user/default · polish cursor:composer-2.5 user/default · budget 30000000 default · lanes 4 · factory 0.21.0-edge.4 · agy 1.5.20 · cursor 2026.11.22-e9042b2
+
+Hypothesis: none
+
+quality: gate_red 0 · worker_gate_red 0 · fix_commits 0 · ci_red_rounds 0 · ci_reruns 0 · findings high=0 medium=0 low=5 fixed=3 parked=1 · decisions 0 decide 0 blocks 0
+
+Pack (build): slice 4116 · prd_sections 2134 · log 53 · outline 6708 · lookup 1115 · contract 3810 · autonomy 10282 · lane_env 200 · inner_loop 191 · total 28609 · start_context 12115
+
+Compared with:
+
+| run | feature | weighted | slices | per slice | lines changed | per line | comment share | id hits |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| 033-20261129-571c (this run) | 033 | 1008137 | 2 | 504069 | 901 | 1119 | 0.0% | 0 |
+| 032-20261128-063d | 032 | 6243513 | 5 | 1248703 | 5476 | 1140 | 0.1% | 0 |
+| 031-20261127-a312 | 031 | 5228400 | 4 | 1307100 | 2748 | 1903 | 0.0% | 0 |
+| 030-20261127-4dbf | 030 | 9266309 | 5 | 1853262 | 3582 | 2587 | 0.5% | 0 |
+<!-- /factory:numbers -->
