@@ -15,6 +15,7 @@ A tier earns its runtime only by catching a failure no cheaper tier can see. Tha
 | 9 | **Size / performance budget** | a dependency that quietly doubled the bundle users download | seconds, needs a build |
 | 10 | **Mutation** | tests that execute code and assert nothing — coverage cannot see this, ever | minutes, diff-scoped |
 | 11 | **Architecture rules** | a layering violation that is correct code and wrong design | seconds |
+| 12 | **Formal / invariant checks** | multi-actor races, crash windows, tax/pricing edge cases, or policy drift example tests miss — default-off until earned per [_shared/formal.md](../../_shared/formal.md) | seconds (Quint sim / Z3 / trace tests; heavy provers in CI, `SKIP_FORMAL=1` hatch) |
 
 **The two most-skipped tiers are the two that catch what coverage cannot.** Coverage says a line ran. **Mutation** says an assertion would notice if that line changed. **Complexity-vs-coverage** says which uncovered code is actually dangerous. A suite with 90% coverage and no mutation pressure can be almost entirely assertion-free, and this is the normal failure mode of AI-written tests, which is exactly why it belongs in a repo written by agents.
 

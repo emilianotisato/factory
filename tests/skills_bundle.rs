@@ -680,3 +680,28 @@ fn reflect_skill_carries_guardrails_scopes_hierarchy_and_utc_date() {
         assert_unique_passage("reflect/SKILL.md", &text, needle);
     }
 }
+
+#[test]
+fn formal_playbook_is_shared_and_referenced_across_lifecycle_skills() {
+    let read = |p: &str| fs::read_to_string(root().join("skills").join(p)).unwrap();
+    let formal = read("_shared/formal.md");
+    for needle in [
+        "It is **not** a top-level skill",
+        "Creating a new protocol or math spec is attended work.",
+        "Prove it goes red — and prove it is not vacuous.",
+        "Close the spec-vs-code drift loop.",
+    ] {
+        assert_unique_passage("_shared/formal.md", &formal, needle);
+    }
+    for (skill, needle) in [
+        ("prd/SKILL.md", "../_shared/formal.md"),
+        ("slice/SKILL.md", "../_shared/formal.md"),
+        ("gate/SKILL.md", "../_shared/formal.md"),
+        ("gate/references/tiers.md", "../../_shared/formal.md"),
+        ("polish/SKILL.md", "../_shared/formal.md"),
+        ("harvest/SKILL.md", "../_shared/formal.md"),
+        ("reflect/SKILL.md", "../_shared/formal.md"),
+    ] {
+        assert_unique_passage(skill, &read(skill), needle);
+    }
+}

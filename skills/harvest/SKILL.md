@@ -62,7 +62,7 @@ The first harvest is also the migration. Check each; do the ones still missing:
 
 ## 5. Archive
 
-**Keep what is worth keeping first.** `--done` keeps only the four records and drops the rest of each folder to git history: slices, qa-guides, research notes, evidence. A file a future feature should read moves to `docs/reference` now, with the owner's yes.
+**Keep what is worth keeping first.** `--done` keeps only the four records and drops the rest of each folder to git history: slices, qa-guides, research notes, evidence. A file a future feature should read moves to `docs/reference` now, with the owner's yes (or to `specs/` if it is a formal spec worth keeping per [_shared/formal.md](../_shared/formal.md)). If a batch's retros show recurring state-machine, concurrency, or pricing/tax scars that tests missed, route an idea pointing to `_shared/formal.md` in §2.
 
 **Then commit what you have.** The verb refuses a folder with uncommitted changes, and a keeper moved out or a home path rewritten inside a batch folder is one. On the default branch, create `harvest/<yyyy-mm-dd>` first; on any other branch, stay. Commit every edit §2 to §5 made: `docs: route harvest NNN…`.
 

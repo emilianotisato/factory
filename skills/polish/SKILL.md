@@ -21,6 +21,7 @@ The work is built and QA'd. This is everything between "it works" and "merge it"
   - the feature's `prd.md` — especially its **Decisions log** (`OPEN-n`), **Non-goals**, and **§QA plan** (the proof each FR promised — a `done` slice whose Prove task has no evidence in Progress is a finding, not a formality)
   - `docs/decisions.md` — the project's standing engineering decisions, one named entry each, if it exists
   - `docs/ux-rubric.md` — what "finished" looks like on screen here, if the diff touches UI
+  - `specs/README.md` — if `specs/` exists and the diff touches files a formal spec covers, verify the spec and its trace/vector check stayed in sync and ran green; never ask for a brand-new spec at polish time (park an idea for `/harvest` or `/reflect` per [_shared/formal.md](../_shared/formal.md))
   - `CLAUDE.md` / `AGENTS.md` / `.ai/guidelines/` — the project's own rules. The gate itself comes from `factory docs gate`.
 - **Are the slices done?** If any slice is still `pending`/`building`, say so and ask whether to continue — polishing half a feature usually means the review runs twice.
 
