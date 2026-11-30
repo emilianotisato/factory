@@ -79,6 +79,7 @@ pub enum LearnVerb {
 
 #[derive(Serialize)]
 struct LearnJson {
+    window_features: usize,
     sync: Option<SyncSummary>,
     due_proposals: Vec<EvaluatedProposal>,
     scars: Vec<Scar>,
@@ -253,6 +254,7 @@ fn run_default(args: &LearnArgs, out: &mut dyn Write) -> Result<i32> {
 
     if args.json {
         let body = LearnJson {
+            window_features: detect::WINDOW_FEATURES,
             sync: sync_summary,
             due_proposals: due_proposals.clone(),
             scars: capped.clone(),
@@ -261,7 +263,12 @@ fn run_default(args: &LearnArgs, out: &mut dyn Write) -> Result<i32> {
         let line = serde_json::to_string(&body).map_err(json("serialize learn"))?;
         writeln!(out, "{line}").map_err(io("stdout"))?;
     } else if capped.is_empty() && due_proposals.is_empty() {
-        writeln!(out, "no signals above threshold").map_err(io("stdout"))?;
+        writeln!(
+            out,
+            "no signals above threshold in each repo's last {} features",
+            detect::WINDOW_FEATURES
+        )
+        .map_err(io("stdout"))?;
     } else {
         for p in &due_proposals {
             writeln!(
@@ -278,9 +285,17 @@ fn run_default(args: &LearnArgs, out: &mut dyn Write) -> Result<i32> {
             )
             .map_err(io("stdout"))?;
         }
-        for s in &capped {
-            for line in format_scar_lines(s) {
-                writeln!(out, "{line}").map_err(io("stdout"))?;
+        if !capped.is_empty() {
+            writeln!(
+                out,
+                "scars from each repo's last {} features",
+                detect::WINDOW_FEATURES
+            )
+            .map_err(io("stdout"))?;
+            for s in &capped {
+                for line in format_scar_lines(s) {
+                    writeln!(out, "{line}").map_err(io("stdout"))?;
+                }
             }
         }
         if let Some(line) = format_unharvested_line(&unharvested) {

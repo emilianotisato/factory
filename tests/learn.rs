@@ -25,11 +25,15 @@ fn seed_run(db: &Db, id: &str, repo: &str) {
 }
 
 fn seed_run_at(db: &Db, id: &str, repo: &str, started_at: &str) {
+    seed_run_for(db, id, repo, "001", started_at);
+}
+
+fn seed_run_for(db: &Db, id: &str, repo: &str, feature: &str, started_at: &str) {
     db.conn()
         .execute(
             "INSERT INTO runs (id, repo, feature, branch, started_at, finished_at, phase, budget_weighted_tokens)
-             VALUES (?1, ?2, '001', NULL, ?3, '2026-11-28T01:00:00Z', 'finished', 1000000)",
-            params![id, repo, started_at],
+             VALUES (?1, ?2, ?3, NULL, ?4, '2026-11-28T01:00:00Z', 'finished', 1000000)",
+            params![id, repo, feature, started_at],
         )
         .unwrap();
 }
@@ -94,7 +98,7 @@ fn learn_detects_scoped_scars_enforces_cap_and_is_silent_when_clean() {
     assert!(clean.status.success());
     assert_eq!(
         String::from_utf8_lossy(&clean.stdout).trim(),
-        "no signals above threshold"
+        "no signals above threshold in each repo's last 10 features"
     );
 
     for (i, (repo, prefix)) in [(&repo_a_s, "run-a"), (&repo_b_s, "run-b")]
@@ -738,7 +742,7 @@ fn learn_plain_text_renders_scar_details_refs_and_unharvested_footer() {
     assert!(clean.status.success());
     assert_eq!(
         String::from_utf8_lossy(&clean.stdout).trim(),
-        "no signals above threshold"
+        "no signals above threshold in each repo's last 10 features"
     );
 
     for i in 0..5 {
@@ -758,6 +762,7 @@ fn learn_plain_text_renders_scar_details_refs_and_unharvested_footer() {
     );
     assert!(scoped_json.status.success());
     let jv: Value = serde_json::from_slice(&scoped_json.stdout).unwrap();
+    assert_eq!(jv["window_features"].as_u64(), Some(10));
     assert!(jv.get("sync").is_some());
     assert!(jv.get("due_proposals").is_some());
     assert!(jv.get("scars").is_some());
@@ -769,6 +774,7 @@ fn learn_plain_text_renders_scar_details_refs_and_unharvested_footer() {
     assert!(scar.get("id").is_some());
     assert!(scar.get("suggested_invariant").is_some());
     assert_eq!(scar["evidence_count"].as_u64(), Some(5));
+    let expected_header = "scars from each repo's last 10 features";
     let expected_primary = format!(
         "{} [{}] ({}) {} — {} (tier: {}, score: {})",
         scar["detector"].as_str().unwrap(),
@@ -789,8 +795,20 @@ fn learn_plain_text_renders_scar_details_refs_and_unharvested_footer() {
     let expected_refs = format!("  refs: {}, {}, {} (+2 more)", refs[0], refs[1], refs[2]);
     let expected_footer = format!("unharvested shipped: 1 across 1 repo(s) — {repo_a_name} (1)");
     assert_eq!(
+        plain_lines
+            .iter()
+            .filter(|l| **l == expected_header)
+            .count(),
+        1
+    );
+    assert_eq!(
         plain_lines,
-        vec![expected_primary, expected_refs, expected_footer]
+        vec![
+            expected_header.to_string(),
+            expected_primary,
+            expected_refs,
+            expected_footer,
+        ]
     );
 
     for (i, (repo, prefix)) in [(&repo_a_s, "multi-a"), (&repo_b_s, "multi-b")]
@@ -823,9 +841,16 @@ fn learn_plain_text_renders_scar_details_refs_and_unharvested_footer() {
     let all_plain = learn(&fx, &["--all-repos", "--no-sync"]);
     assert!(all_plain.status.success());
     let all_out = String::from_utf8_lossy(&all_plain.stdout);
+    let all_lines: Vec<&str> = all_out.lines().collect();
+    assert_eq!(
+        all_lines.iter().filter(|l| **l == expected_header).count(),
+        1,
+        "expected header once in:\n{all_out}"
+    );
+    assert_eq!(all_lines[0], expected_header);
     assert!(
-        all_out.contains("rubber_stamp_guard [factory] (2 repos) "),
-        "expected multi-repo label in:\n{all_out}"
+        all_lines[1].starts_with("rubber_stamp_guard [factory] (2 repos) "),
+        "expected multi-repo label directly after header in:\n{all_out}"
     );
     let footer = all_out
         .lines()
@@ -841,5 +866,265 @@ fn learn_plain_text_renders_scar_details_refs_and_unharvested_footer() {
     assert!(
         footer.contains(&format!("{repo_b_name} (2), {repo_a_name} (1)")),
         "expected count-descending repo order in:\n{all_out}"
+    );
+}
+
+#[test]
+fn learn_scars_count_only_each_repos_last_ten_features() {
+    let fx = Fixture::new("learn-window");
+    let repo = fx.path().canonicalize().unwrap();
+    let repo_s = repo.to_string_lossy().to_string();
+    let db = Db::open(&data_dir(&fx).join("factory.db")).unwrap();
+
+    for i in 1..=12_u32 {
+        let feat = format!("{i:03}");
+        let run = format!("win-run-{i:03}");
+        let ts = format!("2026-11-{i:02}T00:00:00Z");
+        seed_run_for(&db, &run, &repo_s, &feat, &ts);
+    }
+    for _ in 0..3 {
+        red_gate(&db, "win-run-001", "test");
+    }
+    for _ in 0..2 {
+        red_gate(&db, "win-run-002", "test");
+    }
+
+    let old_only = learn(
+        &fx,
+        &["--repo", repo.to_str().unwrap(), "--no-sync", "--json"],
+    );
+    assert!(old_only.status.success());
+    let v: Value = serde_json::from_slice(&old_only.stdout).unwrap();
+    assert_eq!(v["window_features"].as_u64(), Some(10));
+    assert!(
+        v["scars"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|s| s["detector"] != "gate_red_rate"),
+        "expected no gate_red_rate scar from features outside window, got: {v}"
+    );
+
+    db.conn()
+        .execute("UPDATE gates SET run_id = 'win-run-012'", [])
+        .unwrap();
+
+    let moved = learn(
+        &fx,
+        &["--repo", repo.to_str().unwrap(), "--no-sync", "--json"],
+    );
+    assert!(moved.status.success());
+    let mv: Value = serde_json::from_slice(&moved.stdout).unwrap();
+    assert!(
+        mv["scars"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["detector"] == "gate_red_rate"),
+        "expected gate_red_rate scar after moving reds into recent feature, got: {mv}"
+    );
+
+    let fx2 = Fixture::new("learn-window-activity-order");
+    let repo2 = fx2.path().canonicalize().unwrap();
+    let repo2_s = repo2.to_string_lossy().to_string();
+    let db2 = Db::open(&data_dir(&fx2).join("factory.db")).unwrap();
+
+    seed_run_for(&db2, "ord-050", &repo2_s, "050", "2026-11-01T00:00:00Z");
+    let middle = [
+        "001", "002", "003", "004", "006", "007", "008", "009", "010", "011",
+    ];
+    for (idx, feat) in middle.iter().enumerate() {
+        let day = idx + 2;
+        seed_run_for(
+            &db2,
+            &format!("ord-{feat}"),
+            &repo2_s,
+            feat,
+            &format!("2026-11-{day:02}T00:00:00Z"),
+        );
+    }
+    seed_run_for(&db2, "ord-005", &repo2_s, "005", "2026-11-20T00:00:00Z");
+
+    for _ in 0..5 {
+        red_gate(&db2, "ord-050", "test");
+    }
+    let high_old = learn(
+        &fx2,
+        &["--repo", repo2.to_str().unwrap(), "--no-sync", "--json"],
+    );
+    assert!(high_old.status.success());
+    let hv: Value = serde_json::from_slice(&high_old.stdout).unwrap();
+    assert!(
+        hv["scars"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|s| s["detector"] != "gate_red_rate"),
+        "expected high-numbered oldest feature 050 to be excluded, got: {hv}"
+    );
+
+    db2.conn()
+        .execute("UPDATE gates SET run_id = 'ord-005'", [])
+        .unwrap();
+    let low_new = learn(
+        &fx2,
+        &["--repo", repo2.to_str().unwrap(), "--no-sync", "--json"],
+    );
+    assert!(low_new.status.success());
+    let lv: Value = serde_json::from_slice(&low_new.stdout).unwrap();
+    let scar = lv["scars"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["detector"] == "gate_red_rate")
+        .expect("expected gate_red_rate scar for newest low-numbered feature 005");
+    let refs: Vec<&str> = scar["evidence_refs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x.as_str().unwrap())
+        .collect();
+    assert!(refs.iter().all(|r| *r == "ord-005"));
+}
+
+#[test]
+fn rubber_stamp_scar_ignores_fyi_reviews() {
+    let fx = Fixture::new("learn-decide-only");
+    let repo = fx.path().canonicalize().unwrap();
+    let repo_s = repo.to_string_lossy().to_string();
+    let db = Db::open(&data_dir(&fx).join("factory.db")).unwrap();
+
+    seed_run_for(&db, "dec-run-1", &repo_s, "001", "2026-11-28T00:00:00Z");
+
+    let build_entries = |fyi_count: usize, decide_count: usize| -> Vec<LogEntryRow> {
+        let mut entries = Vec::new();
+        for i in 1..=fyi_count {
+            let dec_id = format!("AD-fyi-{i}");
+            entries.push(LogEntryRow {
+                repo: repo_s.clone(),
+                feature: "001".into(),
+                entry_id: dec_id.clone(),
+                kind: "decision".into(),
+                ts: "2026-11-28T00:00:00Z".into(),
+                slice: None,
+                phase: None,
+                flag: Some("fyi".into()),
+                ref_id: None,
+                verdict: None,
+                title: format!("fyi decision {i}"),
+                body: String::new(),
+            });
+            entries.push(LogEntryRow {
+                repo: repo_s.clone(),
+                feature: "001".into(),
+                entry_id: format!("REV-fyi-{i}"),
+                kind: "review".into(),
+                ts: "2026-11-28T00:01:00Z".into(),
+                slice: None,
+                phase: None,
+                flag: None,
+                ref_id: Some(dec_id),
+                verdict: Some("kept".into()),
+                title: format!("review fyi {i}"),
+                body: String::new(),
+            });
+        }
+        for i in 1..=decide_count {
+            let dec_id = format!("AD-dec-{i}");
+            entries.push(LogEntryRow {
+                repo: repo_s.clone(),
+                feature: "001".into(),
+                entry_id: dec_id.clone(),
+                kind: "decision".into(),
+                ts: "2026-11-28T00:00:00Z".into(),
+                slice: None,
+                phase: None,
+                flag: Some("decide".into()),
+                ref_id: None,
+                verdict: None,
+                title: format!("decide decision {i}"),
+                body: String::new(),
+            });
+            entries.push(LogEntryRow {
+                repo: repo_s.clone(),
+                feature: "001".into(),
+                entry_id: format!("REV-dec-{i}"),
+                kind: "review".into(),
+                ts: "2026-11-28T00:01:00Z".into(),
+                slice: None,
+                phase: None,
+                flag: None,
+                ref_id: Some(dec_id),
+                verdict: Some("kept".into()),
+                title: format!("review decide {i}"),
+                body: String::new(),
+            });
+        }
+        entries
+    };
+
+    let kept_id = format!("review_signal:conventions:kept:{repo_s}");
+
+    db.replace_feature_log_entries(&repo_s, "001", &build_entries(10, 2))
+        .unwrap();
+    let fyi_heavy = learn(
+        &fx,
+        &[
+            "--repo",
+            repo.to_str().unwrap(),
+            "--no-sync",
+            "--json",
+            "--all",
+        ],
+    );
+    assert!(fyi_heavy.status.success());
+    let fv: Value = serde_json::from_slice(&fyi_heavy.stdout).unwrap();
+    assert!(
+        fv["scars"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|s| s["id"].as_str() != Some(kept_id.as_str())),
+        "expected no kept scar for 10 fyi + 2 decide reviews, got: {fv}"
+    );
+
+    db.replace_feature_log_entries(&repo_s, "001", &build_entries(10, 6))
+        .unwrap();
+    let decide_heavy = learn(
+        &fx,
+        &[
+            "--repo",
+            repo.to_str().unwrap(),
+            "--no-sync",
+            "--json",
+            "--all",
+        ],
+    );
+    assert!(decide_heavy.status.success());
+    let dv: Value = serde_json::from_slice(&decide_heavy.stdout).unwrap();
+    let scar = dv["scars"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"].as_str() == Some(kept_id.as_str()))
+        .expect("expected kept scar for 6 decide reviews");
+    assert_eq!(scar["detail"].as_str(), Some("6/6 kept (100%)"));
+    let mut refs: Vec<&str> = scar["evidence_refs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x.as_str().unwrap())
+        .collect();
+    refs.sort_unstable();
+    assert_eq!(
+        refs,
+        vec![
+            "REV-dec-1",
+            "REV-dec-2",
+            "REV-dec-3",
+            "REV-dec-4",
+            "REV-dec-5",
+            "REV-dec-6",
+        ]
     );
 }
