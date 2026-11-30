@@ -20,6 +20,14 @@ use crate::{Result, retro};
 
 const MAX_FILE: u64 = 2 * 1024 * 1024;
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SyncError {
+    pub repo: String,
+    pub feature: Option<String>,
+    pub step: String,
+    pub message: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct SyncSummary {
     pub repos: u64,
@@ -28,6 +36,7 @@ pub struct SyncSummary {
     pub gates_classified: u64,
     pub cursor_repaired: u64,
     pub cursor_skipped: u64,
+    pub errors: Vec<SyncError>,
 }
 
 pub fn sync(
@@ -43,25 +52,33 @@ pub fn sync(
         gates_classified: 0,
         cursor_repaired: 0,
         cursor_skipped: 0,
+        errors: Vec::new(),
     };
     let repos = target_repos(db, repo_filter, cwd)?;
     summary.repos = repos.len() as u64;
     for repo in repos {
         let repo_s = repo.to_string_lossy();
-        if let Err(e) = sync_repo(db, data_dir, &repo, &repo_s, &mut summary) {
-            let _ = e;
-        }
+        sync_repo(db, data_dir, &repo, &repo_s, &mut summary);
     }
     Ok(summary)
 }
 
-fn sync_repo(
-    db: &Db,
-    data_dir: &Path,
-    repo: &Path,
-    repo_s: &str,
+fn push_error(
     summary: &mut SyncSummary,
-) -> Result<()> {
+    repo: &str,
+    feature: Option<String>,
+    step: &str,
+    message: String,
+) {
+    summary.errors.push(SyncError {
+        repo: repo.to_string(),
+        feature,
+        step: step.to_string(),
+        message,
+    });
+}
+
+fn sync_repo(db: &Db, data_dir: &Path, repo: &Path, repo_s: &str, summary: &mut SyncSummary) {
     for (subdir, _) in [
         (repo.join("docs/features"), "features"),
         (repo.join("docs/archive"), "archive"),
@@ -69,7 +86,9 @@ fn sync_repo(
         let Ok(rd) = fs::read_dir(&subdir) else {
             continue;
         };
-        for ent in rd.flatten() {
+        let mut entries: Vec<_> = rd.flatten().collect();
+        entries.sort_by_key(|e| e.file_name());
+        for ent in entries {
             let Ok(meta) = ent.metadata() else {
                 continue;
             };
@@ -85,17 +104,21 @@ fn sync_repo(
             };
             let feature = format!("{n:03}");
             let dir = ent.path();
-            let logs = sync_feature_log(db, repo_s, &feature, &dir)?;
-            summary.log_entries += logs as u64;
-            let steps = sync_feature_retro(db, repo_s, &feature, &dir)?;
-            summary.retro_steps += steps as u64;
+            match sync_feature_log(db, repo_s, &feature, &dir) {
+                Ok(logs) => summary.log_entries += logs as u64,
+                Err(e) => push_error(summary, repo_s, Some(feature.clone()), "log", e.to_string()),
+            }
+            match sync_feature_retro(db, repo_s, &feature, &dir) {
+                Ok(steps) => summary.retro_steps += steps as u64,
+                Err(e) => push_error(summary, repo_s, Some(feature), "retro", e.to_string()),
+            }
         }
     }
-    summary.gates_classified += backfill_red_gates(db, data_dir, repo, repo_s)? as u64;
-    let (repaired, skipped) = repair_cursor_runs(db, data_dir, repo_s)?;
-    summary.cursor_repaired += repaired as u64;
-    summary.cursor_skipped += skipped as u64;
-    Ok(())
+    match backfill_red_gates(db, data_dir, repo, repo_s) {
+        Ok(n) => summary.gates_classified += n as u64,
+        Err(e) => push_error(summary, repo_s, None, "gates", e.to_string()),
+    }
+    repair_cursor_runs(db, data_dir, repo_s, summary);
 }
 
 pub fn sync_feature_log(db: &Db, repo: &str, feature: &str, dir: &Path) -> Result<usize> {
@@ -330,29 +353,44 @@ fn unclassified_red_gates(db: &Db, repo: &str) -> Result<Vec<GateRow>> {
     Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
 }
 
-fn repair_cursor_runs(db: &Db, data_dir: &Path, repo_s: &str) -> Result<(usize, usize)> {
-    let run_ids = cursor_broken_runs(db, repo_s)?;
-    let mut repaired = 0;
-    let mut skipped = 0;
-    for run_id in run_ids {
+fn repair_cursor_runs(db: &Db, data_dir: &Path, repo_s: &str, summary: &mut SyncSummary) {
+    let runs = match cursor_broken_runs(db, repo_s) {
+        Ok(runs) => runs,
+        Err(e) => {
+            push_error(summary, repo_s, None, "cursor", e.to_string());
+            return;
+        }
+    };
+    for (run_id, feature) in runs {
         match repair_one_cursor_run(db, data_dir, repo_s, &run_id) {
-            Ok(true) => repaired += 1,
-            Ok(false) => skipped += 1,
-            Err(_) => skipped += 1,
+            Ok(true) => summary.cursor_repaired += 1,
+            Ok(false) => summary.cursor_skipped += 1,
+            Err(e) => {
+                summary.cursor_skipped += 1;
+                push_error(
+                    summary,
+                    repo_s,
+                    (!feature.is_empty()).then_some(feature),
+                    "cursor",
+                    format!("run {run_id}: {e}"),
+                );
+            }
         }
     }
-    Ok((repaired, skipped))
 }
 
-fn cursor_broken_runs(db: &Db, repo_s: &str) -> Result<Vec<String>> {
+fn cursor_broken_runs(db: &Db, repo_s: &str) -> Result<Vec<(String, String)>> {
     let mut stmt = db.conn().prepare(
-        "SELECT DISTINCT r.id FROM runs r
+        "SELECT DISTINCT r.id, r.feature FROM runs r
          JOIN tool_calls t ON t.run_id = r.id
          WHERE r.repo = ?1
            AND r.phase IN ('finished', 'stopped', 'failed')
-           AND t.tool = 'CompletedAtMs'",
+           AND t.tool = 'CompletedAtMs'
+         ORDER BY r.id",
     )?;
-    let rows = stmt.query_map([repo_s], |r| r.get::<_, String>(0))?;
+    let rows = stmt.query_map([repo_s], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+    })?;
     Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
 }
 
@@ -380,6 +418,18 @@ fn repair_one_cursor_run(db: &Db, data_dir: &Path, repo_s: &str, run_id: &str) -
         let inner = d.gate_inner().ok().filter(|s| !s.is_empty());
         Some(GateCmds { gate, inner })
     });
+    let mut cursor_workers: Vec<_> = ended_cursor;
+    cursor_workers.sort_by(|a, b| (&a.ended_at, a.id).cmp(&(&b.ended_at, b.id)));
+
+    let mut parsed = Vec::with_capacity(cursor_workers.len());
+    for w in cursor_workers {
+        let sid = w.session_id.as_deref().unwrap_or("");
+        let text = fs::read_to_string(worker::stream_path(&run_dir, sid))
+            .map_err(io(format!("read cursor stream for worker {}", w.id)))?;
+        let summary = stream::parse_for(Provider::Cursor, &text).1;
+        parsed.push((w.id, summary));
+    }
+
     let mut seen_run: HashSet<String> = db
         .conn()
         .prepare(
@@ -389,25 +439,22 @@ fn repair_one_cursor_run(db: &Db, data_dir: &Path, repo_s: &str, run_id: &str) -
         )?
         .query_map([run_id], |r| r.get(0))?
         .collect::<std::result::Result<HashSet<_>, _>>()?;
-    let mut cursor_workers: Vec<_> = ended_cursor;
-    cursor_workers.sort_by(|a, b| (&a.ended_at, a.id).cmp(&(&b.ended_at, b.id)));
-    for w in cursor_workers {
-        let sid = w.session_id.as_deref().unwrap_or("");
-        let text = fs::read_to_string(worker::stream_path(&run_dir, sid))
-            .map_err(io(format!("read cursor stream for worker {}", w.id)))?;
-        let summary = stream::parse_for(Provider::Cursor, &text).1;
-        db.delete_worker_tool_calls(w.id)?;
-        db.update_worker_usage(w.id, &summary)?;
+
+    let tx = db.conn().unchecked_transaction()?;
+    for (worker_id, summary) in &parsed {
+        db.delete_worker_tool_calls(*worker_id)?;
+        db.update_worker_usage(*worker_id, summary)?;
         metrics::insert_calls(
             db,
             run_id,
-            w.id,
+            *worker_id,
             &summary.tool_uses,
             gate.as_ref(),
             metrics::worker_dir(summary.cwd.as_deref(), &repo),
             &mut seen_run,
         )?;
     }
+    tx.commit()?;
     Ok(true)
 }
 

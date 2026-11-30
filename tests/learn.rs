@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::process::Output;
 
 use factory::db::{Db, FindingInsert, GateInsert, LogEntryRow, RetroStepRow};
+use factory::docs::log::{self as docs_log, Entry, Kind};
 use harness::Fixture;
 use rusqlite::params;
 use serde_json::Value;
@@ -1126,5 +1127,90 @@ fn rubber_stamp_scar_ignores_fyi_reviews() {
             "REV-dec-5",
             "REV-dec-6",
         ]
+    );
+}
+
+#[test]
+fn learn_sync_reports_a_failing_feature_and_syncs_the_rest() {
+    let fx = Fixture::new("learn-sync-errors");
+    let repo = fx.path().canonicalize().unwrap();
+    let repo_s = repo.to_string_lossy().to_string();
+
+    let features_dir = repo.join("docs/features");
+    if features_dir.exists() {
+        fs::remove_dir_all(&features_dir).unwrap();
+    }
+    let feat_001 = features_dir.join("001-broken");
+    let feat_002 = features_dir.join("002-healthy");
+    fs::create_dir_all(feat_001.join("log.jsonl")).unwrap();
+    fs::create_dir_all(&feat_002).unwrap();
+    docs_log::add(&feat_002, Entry::new(Kind::Note, "synced note", "body")).unwrap();
+
+    let sync_out = learn(&fx, &["sync", "--repo", repo.to_str().unwrap(), "--json"]);
+    assert!(
+        sync_out.status.success(),
+        "expected exit 0, stderr: {}",
+        String::from_utf8_lossy(&sync_out.stderr)
+    );
+    let v: Value = serde_json::from_slice(&sync_out.stdout).unwrap();
+    assert_eq!(v["log_entries"].as_u64(), Some(1));
+    let errors = v["errors"].as_array().unwrap();
+    assert_eq!(errors.len(), 1, "expected 1 error, got: {v}");
+    assert_eq!(errors[0]["repo"].as_str(), Some(repo_s.as_str()));
+    assert_eq!(errors[0]["feature"].as_str(), Some("001"));
+    assert_eq!(errors[0]["step"].as_str(), Some("log"));
+    assert!(!errors[0]["message"].as_str().unwrap_or("").is_empty());
+
+    let sync_stderr = String::from_utf8_lossy(&sync_out.stderr);
+    let err_lines: Vec<&str> = sync_stderr
+        .lines()
+        .filter(|l| l.starts_with("learn sync: "))
+        .collect();
+    assert_eq!(err_lines.len(), 1, "stderr: {sync_stderr}");
+    assert!(
+        err_lines[0].contains(&repo_s) && err_lines[0].contains(" 001 log: "),
+        "unexpected stderr line: {}",
+        err_lines[0]
+    );
+
+    let db = Db::open(&data_dir(&fx).join("factory.db")).unwrap();
+    let titles: Vec<String> = db
+        .conn()
+        .prepare("SELECT title FROM log_entries WHERE repo = ?1 AND feature = '002'")
+        .unwrap()
+        .query_map([&repo_s], |r| r.get(0))
+        .unwrap()
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(titles, vec!["synced note"]);
+
+    let default_out = learn(&fx, &["--repo", repo.to_str().unwrap()]);
+    assert!(default_out.status.success());
+    let default_stderr = String::from_utf8_lossy(&default_out.stderr);
+    let default_err_lines: Vec<&str> = default_stderr
+        .lines()
+        .filter(|l| l.starts_with("learn sync: "))
+        .collect();
+    assert_eq!(default_err_lines.len(), 1, "stderr: {default_stderr}");
+    assert!(
+        default_err_lines[0].contains(&repo_s) && default_err_lines[0].contains(" 001 log: "),
+        "unexpected stderr line: {}",
+        default_err_lines[0]
+    );
+    assert!(
+        !String::from_utf8_lossy(&default_out.stdout)
+            .trim()
+            .is_empty()
+    );
+
+    fs::remove_dir(feat_001.join("log.jsonl")).unwrap();
+    let clean_out = learn(&fx, &["sync", "--repo", repo.to_str().unwrap(), "--json"]);
+    assert!(clean_out.status.success());
+    let clean_v: Value = serde_json::from_slice(&clean_out.stdout).unwrap();
+    assert_eq!(clean_v["errors"], serde_json::json!([]));
+    assert!(
+        String::from_utf8_lossy(&clean_out.stderr).trim().is_empty(),
+        "expected empty stderr on clean sync, got: {}",
+        String::from_utf8_lossy(&clean_out.stderr)
     );
 }

@@ -9,7 +9,7 @@ use crate::db::Db;
 use crate::error::{io, json};
 use crate::learn::detect::{self, Scar, UnharvestedRepo};
 use crate::learn::proposals::{self, EvaluatedProposal};
-use crate::learn::sync::{self, SyncSummary};
+use crate::learn::sync::{self, SyncError, SyncSummary};
 use crate::paths;
 use crate::run::Run;
 use clap::{Args, Subcommand};
@@ -127,9 +127,18 @@ pub fn learn(args: &LearnArgs, out: &mut dyn Write) -> Result<i32> {
     run_default(args, out)
 }
 
+fn write_sync_errors(errors: &[SyncError], err: &mut dyn Write) {
+    for e in errors {
+        let feature = e.feature.as_deref().unwrap_or("-");
+        let msg = e.message.replace(['\r', '\n'], " ");
+        let _ = writeln!(err, "learn sync: {} {} {}: {msg}", e.repo, feature, e.step);
+    }
+}
+
 fn run_sync(repo: Option<&Path>, as_json: &bool, out: &mut dyn Write) -> Result<i32> {
     let db = Db::open(&Run::db_path(&paths::data_dir()))?;
     let summary = sync::sync(&db, &paths::data_dir(), repo, Path::new("."))?;
+    write_sync_errors(&summary.errors, &mut std::io::stderr());
     if *as_json {
         let line = serde_json::to_string(&summary).map_err(json("serialize learn sync"))?;
         writeln!(out, "{line}").map_err(io("stdout"))?;
@@ -243,7 +252,9 @@ fn run_default(args: &LearnArgs, out: &mut dyn Write) -> Result<i32> {
         None
     } else {
         let repo = args.repo.as_deref();
-        Some(sync::sync(&db, &paths::data_dir(), repo, Path::new("."))?)
+        let summary = sync::sync(&db, &paths::data_dir(), repo, Path::new("."))?;
+        write_sync_errors(&summary.errors, &mut std::io::stderr());
+        Some(summary)
     };
     let scope_repo = scope_filter(args)?;
     let scars = detect::detect(&db, scope_repo.as_deref(), args.all_repos)?;
@@ -527,6 +538,30 @@ mod tests {
             Some(
                 "unharvested shipped: 14 across 6 repo(s) — top (5), mid (3), alpha (2), zeta (2), beta (1), ..."
             )
+        );
+    }
+
+    #[test]
+    fn write_sync_errors_formats_feature_and_repo_level_lines() {
+        let errors = vec![
+            SyncError {
+                repo: "/work/demo".into(),
+                feature: Some("001".into()),
+                step: "log".into(),
+                message: "is a directory".into(),
+            },
+            SyncError {
+                repo: "/work/demo".into(),
+                feature: None,
+                step: "gates".into(),
+                message: "db locked".into(),
+            },
+        ];
+        let mut buf = Vec::new();
+        write_sync_errors(&errors, &mut buf);
+        assert_eq!(
+            String::from_utf8(buf).unwrap(),
+            "learn sync: /work/demo 001 log: is a directory\nlearn sync: /work/demo - gates: db locked\n"
         );
     }
 }

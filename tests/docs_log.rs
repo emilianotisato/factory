@@ -654,3 +654,190 @@ fn learn_sync_repairs_historical_cursor_completed_at_ms_rows() {
     assert_eq!(skip_tools.len(), 1);
     assert_eq!(skip_tools[0].tool, "CompletedAtMs");
 }
+
+#[test]
+fn cursor_repair_failure_keeps_the_original_rows() {
+    let fx = Fixture::new("learn-sync-cursor-tx");
+    let repo = fx.path().canonicalize().unwrap();
+    let repo_s = repo.to_string_lossy().to_string();
+    let db = Db::open(&data_dir(&fx).join("factory.db")).unwrap();
+
+    let cursor_stream = [
+        r#"{"type":"tool_call","subtype":"completed","call_id":"c1","tool_call":{"completedAtMs":1,"shellToolCall":{"args":{"command":"cargo test"},"result":{"success":{"stdout":"ok","exitCode":0}}}}}"#,
+        r#"{"type":"tool_call","subtype":"completed","call_id":"c2","tool_call":{"readToolCall":{"args":{"path":"/a.rs"},"result":{"success":{}}}}}"#,
+        r#"{"type":"tool_call","subtype":"completed","call_id":"c3","tool_call":{"editToolCall":{"args":{"path":"/b.rs"},"result":{"success":{}}}}}"#,
+        r#"{"type":"assistant","message":{"content":[{"type":"text","text":"ok"}]},"model_call_id":"mc-1"}"#,
+        r#"{"type":"result","subtype":"success","is_error":false,"duration_ms":10,"usage":{"inputTokens":1,"outputTokens":1}}"#,
+    ]
+    .join("\n");
+
+    let run_id = "001-20261130-cursor-tx";
+    seed_finished_run(&db, run_id, &repo_s, "001");
+
+    let workers_dir = data_dir(&fx).join("runs").join(run_id).join("workers");
+    fs::create_dir_all(&workers_dir).unwrap();
+
+    let mut worker_ids = Vec::new();
+    for (idx, (sid, ended_at, hash)) in [
+        ("cursor-w1", "2026-11-28T01:00:00Z", "bad-w1"),
+        ("cursor-w2", "2026-11-28T02:00:00Z", "bad-w2"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let wid = db
+            .insert_worker(
+                run_id,
+                "build",
+                Some(idx as u32 + 1),
+                None,
+                sid,
+                "composer",
+                "high",
+                "2026-11-28T00:00:00Z",
+            )
+            .unwrap();
+        db.set_worker_provider(wid, "cursor").unwrap();
+        db.conn()
+            .execute(
+                "UPDATE workers SET ended_at = ?2 WHERE id = ?1",
+                params![wid, ended_at],
+            )
+            .unwrap();
+        db.insert_tool_calls(&[ToolCallInsert {
+            run_id,
+            worker_id: wid,
+            seq: 1,
+            tool: "CompletedAtMs",
+            kind: "other",
+            result_chars: None,
+            target_hash: hash,
+            repeat_in_worker: false,
+            repeat_in_run: false,
+            ts: None,
+            label_followup: None,
+            label_expanded: None,
+            pack_doc: false,
+            in_subagent: false,
+        }])
+        .unwrap();
+        fs::write(workers_dir.join(format!("{sid}.jsonl")), &cursor_stream).unwrap();
+        worker_ids.push(wid);
+    }
+    let (w1, w2) = (worker_ids[0], worker_ids[1]);
+
+    let snapshot = |db: &Db| {
+        db.tool_calls(run_id)
+            .unwrap()
+            .into_iter()
+            .map(|t| {
+                (
+                    t.id,
+                    t.worker_id,
+                    t.seq,
+                    t.tool,
+                    t.kind,
+                    t.result_chars,
+                    t.target_hash,
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let before = snapshot(&db);
+    assert_eq!(before.len(), 2);
+
+    db.conn()
+        .execute_batch(&format!(
+            "CREATE TRIGGER fail_second_cursor_worker
+             BEFORE INSERT ON tool_calls
+             WHEN NEW.worker_id = {w2}
+             BEGIN
+                 SELECT RAISE(ABORT, 'injected');
+             END;"
+        ))
+        .unwrap();
+
+    let failed = learn(&fx, &["sync", "--repo", repo.to_str().unwrap(), "--json"]);
+    assert!(
+        failed.status.success(),
+        "expected exit 0, stderr: {}",
+        String::from_utf8_lossy(&failed.stderr)
+    );
+    let fv: Value = serde_json::from_slice(&failed.stdout).unwrap();
+    assert_eq!(fv["cursor_repaired"], 0);
+    assert_eq!(fv["cursor_skipped"], 1);
+    let errors = fv["errors"].as_array().unwrap();
+    assert_eq!(errors.len(), 1, "expected 1 cursor error, got: {fv}");
+    assert_eq!(errors[0]["repo"].as_str(), Some(repo_s.as_str()));
+    assert_eq!(errors[0]["feature"].as_str(), Some("001"));
+    assert_eq!(errors[0]["step"].as_str(), Some("cursor"));
+    assert!(
+        errors[0]["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("injected"),
+        "unexpected error message: {}",
+        errors[0]["message"]
+    );
+
+    let failed_stderr = String::from_utf8_lossy(&failed.stderr);
+    let err_lines: Vec<&str> = failed_stderr
+        .lines()
+        .filter(|l| l.starts_with("learn sync: "))
+        .collect();
+    assert_eq!(err_lines.len(), 1, "stderr: {failed_stderr}");
+    assert!(
+        err_lines[0].contains("cursor") && err_lines[0].contains("injected"),
+        "unexpected stderr line: {}",
+        err_lines[0]
+    );
+
+    assert_eq!(snapshot(&db), before);
+    for wid in [w1, w2] {
+        let w = db
+            .workers(run_id)
+            .unwrap()
+            .into_iter()
+            .find(|w| w.id == wid)
+            .unwrap();
+        assert_eq!(w.num_turns, None);
+    }
+
+    db.conn()
+        .execute_batch("DROP TRIGGER fail_second_cursor_worker;")
+        .unwrap();
+
+    let recovered = learn(&fx, &["sync", "--repo", repo.to_str().unwrap(), "--json"]);
+    assert!(
+        recovered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&recovered.stderr)
+    );
+    let rv: Value = serde_json::from_slice(&recovered.stdout).unwrap();
+    assert_eq!(rv["cursor_repaired"], 1);
+    assert_eq!(rv["cursor_skipped"], 0);
+    assert_eq!(rv["errors"], serde_json::json!([]));
+    assert!(
+        String::from_utf8_lossy(&recovered.stderr).trim().is_empty(),
+        "expected empty stderr after recovery, got: {}",
+        String::from_utf8_lossy(&recovered.stderr)
+    );
+
+    let after_calls = db.tool_calls(run_id).unwrap();
+    assert!(after_calls.iter().all(|t| t.tool != "CompletedAtMs"));
+    for wid in [w1, w2] {
+        let tools: Vec<String> = after_calls
+            .iter()
+            .filter(|t| t.worker_id == wid)
+            .map(|t| t.tool.clone())
+            .collect();
+        assert_eq!(tools, ["Bash", "Read", "Edit"]);
+        let w = db
+            .workers(run_id)
+            .unwrap()
+            .into_iter()
+            .find(|w| w.id == wid)
+            .unwrap();
+        assert!(w.num_turns.unwrap_or(0) > 0);
+    }
+}
