@@ -31,6 +31,10 @@ pub const LINK_DIRS: [&str; 12] = [
 
 pub const FILES: &[(&str, &str)] = &[
     (
+        "_shared/formal.md",
+        include_str!("../skills/_shared/formal.md"),
+    ),
+    (
         "_shared/models.md",
         include_str!("../skills/_shared/models.md"),
     ),

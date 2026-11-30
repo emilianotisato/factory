@@ -841,11 +841,8 @@ pub fn reap_active_gate(run: &mut Run, out: &mut dyn Write) -> Result<bool> {
     #[cfg(unix)]
     let group_alive = {
         let pgid_live = unsafe { libc::kill(-pgid_i, 0) == 0 };
-        pgid_live
-            && (leader_alive
-                || g.pid_start
-                    .is_some_and(|want| crate::run::start_time(g.pid) == Some(want))
-                || (g.pid_start.is_some() && !leader_alive))
+        let current_start = crate::run::start_time(g.pid);
+        gate_group_alive(pgid_live, leader_alive, g.pid_start, current_start)
     };
     #[cfg(not(unix))]
     let group_alive = false;
@@ -880,6 +877,66 @@ pub fn reap_active_gate(run: &mut Run, out: &mut dyn Write) -> Result<bool> {
     }
     run.set_active_gate(None)?;
     Ok(reaped)
+}
+
+#[cfg(any(unix, test, kani))]
+pub(crate) fn gate_group_alive(
+    pgid_live: bool,
+    leader_alive: bool,
+    recorded_start: Option<u64>,
+    current_start: Option<u64>,
+) -> bool {
+    pgid_live
+        && (leader_alive
+            || recorded_start.is_some_and(|want| match current_start {
+                None => true,
+                Some(cur) => cur == want,
+            }))
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::gate_group_alive;
+
+    #[kani::proof]
+    fn verify_gate_group_alive() {
+        let pgid_live: bool = kani::any();
+        let leader_alive: bool = kani::any();
+        let recorded_start: Option<u64> = kani::any();
+        let current_start: Option<u64> = kani::any();
+
+        // Model the OS invariant: if `leader_alive` is true and a start time was recorded,
+        // the current process at that pid must still carry that same start time.
+        if leader_alive && let Some(want) = recorded_start {
+            kani::assume(current_start == Some(want));
+        }
+
+        let res = gate_group_alive(pgid_live, leader_alive, recorded_start, current_start);
+
+        // Safety 1: Never signal a dead process group.
+        if !pgid_live {
+            assert!(!res);
+        }
+
+        // Safety 2: Never signal a process group whose leader PID was recycled by the OS
+        // to an unrelated process (different start_time).
+        if let (Some(want), Some(cur)) = (recorded_start, current_start)
+            && cur != want
+        {
+            assert!(!res);
+        }
+
+        // Liveness / Cleanup: Always reap an orphaned child process group whose leader exited
+        // (no recycled PID exists at `g.pid`) when we recorded a start time.
+        if pgid_live && !leader_alive && recorded_start.is_some() && current_start.is_none() {
+            assert!(res);
+        }
+
+        // Liveness / Cleanup: Always reap when the original leader itself is still alive in the group.
+        if pgid_live && leader_alive {
+            assert!(res);
+        }
+    }
 }
 
 enum Fixed {
@@ -1788,5 +1845,15 @@ mod tests {
             HashSet::from(["a".to_string()])
         );
         assert_eq!(since_answer(&events, 2), 8);
+    }
+
+    #[test]
+    fn gate_group_alive_refuses_recycled_pid_and_reaps_orphaned_children() {
+        assert!(!gate_group_alive(false, true, Some(10), Some(10)));
+        assert!(gate_group_alive(true, true, Some(10), Some(10)));
+        assert!(gate_group_alive(true, false, Some(10), None));
+        assert!(gate_group_alive(true, false, Some(10), Some(10)));
+        assert!(!gate_group_alive(true, false, Some(10), Some(99)));
+        assert!(!gate_group_alive(true, false, None, Some(99)));
     }
 }

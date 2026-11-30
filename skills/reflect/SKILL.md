@@ -59,7 +59,7 @@ Present **up to three** scars, grouped by scope. Every challenge **must** cite e
 
 For each accepted challenge, **structured choices**, recommendation first. Try tiers in order; do not skip to prose when a guardrail can carry the rule.
 
-1. **Deterministic guardrail** — `/gate`, `factory leaks`, `/harness`, or driver code that fails on violation
+1. **Deterministic guardrail** — `/gate`, `factory leaks`, `/harness`, driver code, or (when repeated scars come from multi-actor races, crash windows, tax/pricing math, or tenant visibility) a targeted formal check per [_shared/formal.md](../_shared/formal.md) that fails on violation
 2. **Config / structural knob** — `docs/project.toml`, lane or CI config
 3. **Architectural refactor challenge** — `factory docs idea add` targeting a scar-backed hotspot (project scope) or a focused PRD later
 4. **Prose rule (dead last)** — only when tiers 1–3 cannot enforce it; **always** pair with a tracked kill switch, e.g. `factory learn propose --scope project --tier prose --title "…" --invariant prose_rule:{name} --window 5` (use the scar's `suggested_invariant` when it is prose-tier)

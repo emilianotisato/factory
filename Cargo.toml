@@ -1,6 +1,6 @@
 [package]
 name = "factory"
-version = "0.21.0"
+version = "0.21.1"
 edition = "2024"
 publish = false
 repository = "https://github.com/emilianotisato/factory"
@@ -51,3 +51,6 @@ debug = "line-tables-only"
 [profile.dist]
 inherits = "release"
 lto = "thin"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }

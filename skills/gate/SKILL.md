@@ -150,6 +150,7 @@ Then run the gate, prove its tiers as above, and check all of these:
 - **The inner loop, against round 3's rule.** Not declared → `factory docs gate --inner` falls back to the full gate, so every slice pays for the slow tiers. Declared without format and lint → the checkpoints pay for them instead. A gate that runs in about a minute with a smaller inner loop beside it → make the inner loop the gate's own tiers, with the formatter in write mode and the tests quiet. An inner loop that formats in check mode, or runs its tests loud where the runner has a quiet flag → the builders pay a red run, or a page of output, for nothing.
 - **`gate_parallel` unmeasured.** Preflight judges it on every run until `docs/project.toml` holds it. Measure it as in §2 and write the answer; it has to be known before the first `lanes = 2` run.
 - **Diff-scoped tiers that read only committed changes.** A mutation or arch tier scoped by `git diff origin/main` silently skips everything in the working tree; an agent that has not committed yet gets a clean pass for code the tier never saw. Include the working tree, or have the tier print which packages it skipped.
+- **Unwired or earned formal checks.** If `specs/` already exists unwired from the gate, or the repo has repeated state-machine/fiscal/money/isolation scars that example tests keep missing, consult [_shared/formal.md](../_shared/formal.md) before proposing Tier 12.
 
 Report each with its cost. **Change nothing without approval** — an audit that edits is not an audit.
 
