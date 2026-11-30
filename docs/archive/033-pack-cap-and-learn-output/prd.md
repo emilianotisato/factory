@@ -8,6 +8,7 @@ author: Emiliano Tisato
 summary: |
   Caps gate transcript/failure sections in worker packs by character budget and single-line length (resolving reflect proposal #2) and enriches plain-text `factory learn` output with repo name, counts/detail, tier/score, evidence refs, and unharvested shipped counts while keeping `--json` unchanged.
 ---
+> **History.** The code, `docs/reference` and `docs/decisions.md` win over this document.
 
 # PRD-033 — Cap gate pack tails and enrich factory learn plain-text output
 

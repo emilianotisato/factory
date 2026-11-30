@@ -9,6 +9,7 @@ authorized_tests: ["tests/metrics.rs::a_version_2_store_gains_retros_and_reports
 summary: |
   Fixes Cursor tool-call/turn telemetry corruption (`CompletedAtMs`), upgrades `factory.db` to schema v4 with structured polish findings, gate failure classes, synced `log.jsonl` decisions/overturns, `retro.md` verdicts and a tracked `proposals` table, adds a deterministic zero-token `factory learn` scar detector and binary-invariant evaluator, and ships the attended `/reflect` skill enforcing the 4-tier fix hierarchy and 3-scope separation. Agreed and ready for slicing.
 ---
+> **History.** The code, `docs/reference` and `docs/decisions.md` win over this document.
 
 # PRD-032 — Learn loop: structured telemetry, empirical scars and /reflect
 
