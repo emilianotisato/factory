@@ -106,7 +106,12 @@ summary: |
 
 ## 10. Slices
 
-_(Not sliced yet. `/slice` or `/deliver` fills this.)_
+Two slices, one branch (`feat/learn-loop-hardening`), one PR, one commit per slice. Prove runs at the single checkpoint after slice 02.
+
+- **Slice 01: recent-feature window and decide-only scar** (FR-1, FR-2, FR-3). This is the spine. It fixes the misleading ranking that triggered this PRD, and it touches `src/learn/detect.rs`, the output in `src/cli/learn.rs` and `tests/learn.rs`.
+- **Slice 02: sync errors and transactional Cursor repair** (FR-4, FR-5). It depends on 01 only because both edit the `learn` output paths and `tests/learn.rs`. Its highest-risk task changes `insert_tool_calls` to a savepoint, which every worker-end metrics write goes through.
+
+`qa-guide.md` holds the one human row: a 2-minute look at `factory learn --all-repos` on the live store after merge.
 
 ## 11. Non-goals
 
