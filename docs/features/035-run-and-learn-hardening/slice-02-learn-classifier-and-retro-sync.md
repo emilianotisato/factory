@@ -12,6 +12,7 @@
   - `cross_repo_gate_class_scar_carries_evidence_refs`: failed with `expected non-empty evidence_refs` when `Vec::new()` was passed.
   - `learn_sync_deduplicates_colliding_retro_steps`: failed with `errors: [UNIQUE constraint failed: retro_steps.repo, retro_steps.feature, retro_steps.step]` with dedup disabled.
 - Deliberate deviations: none.
+- Checkpoint cp-1: cp-1/FR-2.1/transcript.txt, cp-1/FR-3/transcript.txt.
 
 **Slice**: After this slice, `classify_gate_failure` classifies `cargo fmt`, ESLint, Vitest, Pest, Pest mutation, PHP CRAP complexity, `composer`/`npm`/`cargo` audit advisories, and `build:check` asset lag into `deps`, `complexity`, `build`, `lint`, and `test` instead of `other`; `factory learn sync` idempotently reclassifies existing `other` rows whose gate logs are still on disk; cross-repo `gate_red_rate` class scars carry `evidence_refs`; and `parse_retro_steps` deduplicates colliding normalized step names by worst verdict (`cut > tune > keep > other`). Leaves `testguard`, `ci = local`, and the worker `git` shim to Slices 01 and 03.
 

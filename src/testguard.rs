@@ -1008,11 +1008,11 @@ mod tests {
         for ok in [
             "allow",
             "ALLOW",
-            "allow — reviewed FR-27",
+            "allow — reviewed change",
             "allow—no-space",
             "allow–en-dash",
             "allow: helper update",
-            "Approved by the owner: planned in slice 01",
+            "Approved by the owner: planned change",
             "approved.",
         ] {
             assert!(is_allow_answer(ok), "expected allow for {ok:?}");
@@ -1097,7 +1097,7 @@ mod tests {
         }
 
         // Allow / approved with reasons authorize the violated path.
-        for reply in ["allow — reviewed FR-27", "Approved by the owner: planned"] {
+        for reply in ["allow — reviewed change", "Approved by the owner: planned"] {
             let data = tempfile::tempdir().unwrap();
             let mut run = crate::run::Run::create(data.path(), root, "001", None, 1).unwrap();
             let feature_dir = data.path().join("feature");

@@ -254,7 +254,7 @@ mod tests {
             (
                 "cargo fmt diff",
                 "lint",
-                b"Diff in /path/src/db.rs:1172:\n-    foo();\n+    bar();\n",
+                b"Diff in /path/src/db.rs:\n-    foo();\n+    bar();\n",
             ),
             (
                 "eslint problem count",
@@ -284,7 +284,7 @@ mod tests {
             (
                 "pest mutation",
                 "test",
-                b"mutating 45 changed class(es)\n  UNTESTED  app/Models/Order.php:42\nScript @php artisan test --mutate handling the mutate event returned with error code 1\n",
+                b"mutating 45 changed class(es)\n  UNTESTED  app/Models/Order.php\nScript @php artisan test --mutate handling the mutate event returned with error code 1\n",
             ),
             (
                 "php crap complexity",

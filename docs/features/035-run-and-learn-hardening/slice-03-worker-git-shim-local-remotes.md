@@ -9,6 +9,7 @@
 - `git_shim_allows_external_local_pushes_and_blocks_regression_corpus` (removing `[ "$has_inline_cfg" = 0 ] || deny`): failed on `-c insteadOf push` with `left: Some(0), right: Some(126)`.
 - `git_shim_allows_external_local_pushes_and_blocks_regression_corpus` (disabling repo-config `insteadOf` check): failed on `repo insteadOf raw` with `left: Some(0), right: Some(126)`.
 - `universal_path_shims_block_gh_and_git_push_including_pushurl_while_passing_normal_git`: Prove row FR-5 left for checkpoint outside the worker shim; shares the exact `GIT_SHIM` logic whose four deliberate reds above fail with exit 0 instead of 126 when each guard is removed.
+- Checkpoint cp-1: cp-1/FR-5/transcript.txt.
 
 **Slice**: After this slice, the worker `PATH` `git` shim allows `git push` to local filesystem or `file://` temporary bare repos strictly outside the run's own repo, shared `git-common-dir` (including lane worktrees), and own remotes, while continuing to refuse all network pushes, `-c`/`--config-env` push overrides, `insteadOf`-rewritten raw paths, own-repo/lane pushes, `git send-pack`, and `gh` with exit 126. Leaves `testguard`, `learn/`, and `ci = local` to Slices 01 and 02.
 
