@@ -5,19 +5,34 @@ use regex::Regex;
 use crate::excerpt;
 use crate::live::redact::tokens;
 
-static TIMEOUT: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)\btimed out\b|\btimeout\b").unwrap());
+static TIMEOUT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\btimed out\b|\btimeout\b|returned with error code 124").unwrap()
+});
 static ENV: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"(?i)No such file or directory|command not found|could not connect|Connection refused|ECONNREFUSED|permission denied|vendor/.*missing|Cannot find module",
     )
     .unwrap()
 });
+static DEPS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)composer audit|deps:audit|npm audit|cargo audit|CVE-\d{4}-|github\.com/advisories/|affected by [1-9]\d* vulnerabilit",
+    )
+    .unwrap()
+});
+static COMPLEXITY: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)above CRAP|test:crap|handling the crap event").unwrap());
+static BUILD: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)build:check|public/build lags|handling the build(?::check)? event").unwrap()
+});
 static LINT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"(?i)clippy|rustfmt|cargo fmt|\bfmt::|eslint|pint|rubocop|ruff|biome|prettier|leaks",
     )
     .unwrap()
+});
+static LINT_FAIL: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?m)^Diff in |(?i)✖\s*\d+\s+problem|potentially fixable with the .*--fix").unwrap()
 });
 static TYPES: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
@@ -28,11 +43,19 @@ static TYPES: LazyLock<Regex> = LazyLock::new(|| {
 static BROWSER: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)Browser|Playwright|Dusk|playwright|browser").unwrap());
 static TEST: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)test result: FAILED|AssertionError|Expected .* to|\bFAIL\s+\S").unwrap()
+    Regex::new(
+        r"(?i)test result: FAILED|AssertionError|Expected .* to|\bFAIL\s+\S|__pest_evaluable_|vendor/bin/pest|handling the test event|mutating \d+ changed class|\|\s*[1-9]\d*\s+failed\b|handling the mutat(?:e|ion) event",
+    )
+    .unwrap()
 });
 static OOM_TEXT: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)\bmemory cap\b|\bKilled\b|\bOut of memory\b").unwrap());
 static TIER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^=== \d+\.").unwrap());
+static EXIT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"returned with error code|make(\[\d+\])?: \*\*\*.*Error").unwrap()
+});
+
+const FALLBACK_LINES: usize = 40;
 
 static SHA: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b[0-9a-f]{7,}\b").unwrap());
 static LINE_COL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r":\d+:\d+").unwrap());
@@ -46,9 +69,32 @@ pub fn classify_gate_failure(
     oom: bool,
 ) -> (String, String) {
     let lines = excerpt::excerpt(bytes, project_patterns);
-    let class = pick_class(&lines, oom);
+    let fallback;
+    let scan = if lines.is_empty() {
+        fallback = tail_lines(bytes, FALLBACK_LINES);
+        fallback.as_slice()
+    } else {
+        lines.as_slice()
+    };
+    let class = pick_class(scan, oom);
     let sig = failure_sig(bytes, &lines);
     (class, sig)
+}
+
+fn tail_lines(bytes: &[u8], limit: usize) -> Vec<excerpt::Line> {
+    let cleaned = excerpt::clean(&String::from_utf8_lossy(bytes));
+    let mut tail: Vec<excerpt::Line> = cleaned
+        .lines()
+        .rev()
+        .filter(|l| !l.trim().is_empty())
+        .take(limit)
+        .map(|l| excerpt::Line {
+            text: l.to_string(),
+            hit: true,
+        })
+        .collect();
+    tail.reverse();
+    tail
 }
 
 fn pick_class(lines: &[excerpt::Line], oom: bool) -> String {
@@ -61,7 +107,16 @@ fn pick_class(lines: &[excerpt::Line], oom: bool) -> String {
     if excerpt_matches(lines, &ENV) {
         return "env".into();
     }
-    if line_match(lines, &LINT) {
+    if excerpt_matches(lines, &DEPS) {
+        return "deps".into();
+    }
+    if excerpt_matches(lines, &COMPLEXITY) {
+        return "complexity".into();
+    }
+    if excerpt_matches(lines, &BUILD) {
+        return "build".into();
+    }
+    if excerpt_matches(lines, &LINT_FAIL) || line_match(lines, &LINT) {
         return "lint".into();
     }
     if line_match(lines, &TYPES) {
@@ -70,16 +125,16 @@ fn pick_class(lines: &[excerpt::Line], oom: bool) -> String {
     if line_match(lines, &BROWSER) {
         return "browser".into();
     }
-    if lines.iter().any(|l| l.hit && TEST.is_match(&l.text)) {
+    if excerpt_matches(lines, &TEST) {
         return "test".into();
     }
     "other".into()
 }
 
 fn line_match(lines: &[excerpt::Line], re: &Regex) -> bool {
-    lines
-        .iter()
-        .any(|l| (l.hit || TIER.is_match(&l.text)) && re.is_match(&l.text))
+    lines.iter().any(|l| {
+        (l.hit || TIER.is_match(&l.text) || EXIT.is_match(&l.text)) && re.is_match(&l.text)
+    })
 }
 
 fn excerpt_matches(lines: &[excerpt::Line], re: &Regex) -> bool {
@@ -191,5 +246,75 @@ mod tests {
         let long = format!("error[E0308]: {}", "x".repeat(200));
         let (_, sig) = classify_gate_failure(long.as_bytes(), &[], false);
         assert!(sig.chars().count() <= 120);
+    }
+
+    #[test]
+    fn classify_real_gate_failure_logs_out_of_other() {
+        let cases: &[(&str, &str, &[u8])] = &[
+            (
+                "cargo fmt diff",
+                "lint",
+                b"Diff in /path/src/db.rs:1172:\n-    foo();\n+    bar();\n",
+            ),
+            (
+                "eslint problem count",
+                "lint",
+                b"/app/src/App.tsx\n  12:5  error  Unexpected any  @typescript-eslint/no-explicit-any\n\n\xe2\x9c\x96 1 problem (1 error, 0 warnings)\n",
+            ),
+            (
+                "eslint fixable hint",
+                "lint",
+                b"  1 error and 0 warnings potentially fixable with the `--fix` option.\n",
+            ),
+            (
+                "vitest failed count",
+                "test",
+                b" \xe2\x9d\xaf tests/preview-page-url.test.tsx (4 tests | 1 failed) 15ms\n   \xc3\x97 builds preview url\n",
+            ),
+            (
+                "pest evaluable symbol",
+                "test",
+                b"P\\Tests\\Feature\\Foo::__pest_evaluable_bar\n",
+            ),
+            (
+                "pest exit 143 after passing prettier and vue-tsc",
+                "test",
+                b"Checking formatting...\nAll matched files use Prettier code style!\n> vue-tsc --noEmit\n> vendor/bin/pest --parallel\nScript vendor/bin/pest --parallel handling the test event returned with error code 143\n",
+            ),
+            (
+                "pest mutation",
+                "test",
+                b"mutating 45 changed class(es)\n  UNTESTED  app/Models/Order.php:42\nScript @php artisan test --mutate handling the mutate event returned with error code 1\n",
+            ),
+            (
+                "php crap complexity",
+                "complexity",
+                b"1 method(s) above CRAP 30\nScript @php artisan test:crap handling the crap event returned with error code 1\n",
+            ),
+            (
+                "composer audit advisory",
+                "deps",
+                b"> ./vendor/bin/pint --test\nFound 1 security vulnerability advisory affecting 1 package:\n| Package | symfony/http-foundation |\n| CVE | CVE-2026-12345 |\nScript @composer audit handling the deps:audit event returned with error code 1\n",
+            ),
+            (
+                "npm audit advisory",
+                "deps",
+                b"lodash  <=4.17.20\nSeverity: high\nPrototype Pollution - https://github.com/advisories/GHSA-jf85-cpcp-j695\n",
+            ),
+            (
+                "build check after passing prettier and vue-tsc",
+                "build",
+                b"> prettier --check resources/js\nAll matched files use Prettier code style!\n> vue-tsc --noEmit\nbuild:check: public/build lags resources/js by 1 file\nScript npm run build:check handling the build:check event returned with error code 1\n",
+            ),
+            (
+                "timeout exit 124",
+                "timeout",
+                b"> vendor/bin/pest --parallel\nScript vendor/bin/pest --parallel handling the test event returned with error code 124\n",
+            ),
+        ];
+        for (label, want, log) in cases {
+            let (got, _) = classify_gate_failure(log, &[], false);
+            assert_eq!(got, *want, "case {label}");
+        }
     }
 }

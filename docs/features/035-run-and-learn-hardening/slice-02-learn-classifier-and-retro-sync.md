@@ -3,7 +3,15 @@
 **Source**: [`prd.md`](prd.md) → §4 FR-2, §5 FR-3. **Depends on**: — (independent of slices 01 and 03; touches only `src/learn/` and `tests/learn.rs`)
 **Created**: 2026-12-01
 
-**Progress**: _(written as it lands — what was built, the gate numbers, what a review caught)_
+**Progress**: Expanded `classify_gate_failure` (`src/learn/classify.rs`) to match across excerpted/EXIT lines with a 40-line fallback when `excerpt` is empty and priority `oom > timeout > env > deps > complexity > build > lint > types > browser > test > other` (keeping tool-name `LINT`/`TYPES`/`BROWSER` gated on `hit || TIER || EXIT` so passing Prettier/typecheck lines do not shadow `test`/`build`); widened `unclassified_red_gates` (`src/learn/sync.rs`) to revisit `other` rows and skip unchanged `(class, sig)` updates; populated deduped deterministic `evidence_refs` on cross-repo `gate_red_rate` class scars (`src/learn/detect.rs`); deduplicated colliding normalized `retro_steps` by worst verdict `cut > tune > keep > other` preserving first-seen order (`src/learn/sync.rs`); added unit and integration tests (`src/learn/classify.rs`, `src/learn/sync.rs`, `tests/learn.rs`).
+- Inner loop: 2 runs, 1 red, 3 min — caught: run 1 hit `tests/checkpoints` failure (24/35) because the worker `git` shim refused `git push -u origin feat/fixture` against the fixture's local bare remote (BLOCK-1, resolved to run targeted suites inside worker lanes); run 2 (`cargo fmt && cargo clippy --all-targets -- -D warnings && cargo test -q --lib && cargo test -q --test learn`) passed green (544 `--lib` + 10 `--test learn`, 5s). Full `cargo test` left to the checkpoint gate outside the worker shim per BLOCK-1.
+- Deliberate red checks (all restored and green after):
+  - `classify_real_gate_failure_logs_out_of_other`: failed on `cargo fmt diff` (`"other"` != `"lint"`) with new classifier branches removed.
+  - `parse_retro_steps_deduplicates_normalized_steps_keeping_worst_verdict`: failed with `rows.len() == 3` instead of `2` with dedup disabled.
+  - `learn_sync_reclassifies_other_gates_idempotently`: failed with `gates_classified == 0` instead of `1` when SQL filtered `IS NULL` only.
+  - `cross_repo_gate_class_scar_carries_evidence_refs`: failed with `expected non-empty evidence_refs` when `Vec::new()` was passed.
+  - `learn_sync_deduplicates_colliding_retro_steps`: failed with `errors: [UNIQUE constraint failed: retro_steps.repo, retro_steps.feature, retro_steps.step]` with dedup disabled.
+- Deliberate deviations: none.
 
 **Slice**: After this slice, `classify_gate_failure` classifies `cargo fmt`, ESLint, Vitest, Pest, Pest mutation, PHP CRAP complexity, `composer`/`npm`/`cargo` audit advisories, and `build:check` asset lag into `deps`, `complexity`, `build`, `lint`, and `test` instead of `other`; `factory learn sync` idempotently reclassifies existing `other` rows whose gate logs are still on disk; cross-repo `gate_red_rate` class scars carry `evidence_refs`; and `parse_retro_steps` deduplicates colliding normalized step names by worst verdict (`cut > tune > keep > other`). Leaves `testguard`, `ci = local`, and the worker `git` shim to Slices 01 and 03.
 

@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -185,7 +185,8 @@ fn parse_retro_steps(repo: &str, feature: &str, text: &str) -> Vec<RetroStepRow>
     let Some(section) = section_after(&text, "## Cost vs catch") else {
         return Vec::new();
     };
-    let mut out = Vec::new();
+    let mut out: Vec<RetroStepRow> = Vec::new();
+    let mut seen: HashMap<String, usize> = HashMap::new();
     for line in section.lines() {
         let line = line.trim();
         if !line.starts_with('|') || line.starts_with("|---") {
@@ -201,16 +202,33 @@ fn parse_retro_steps(repo: &str, feature: &str, text: &str) -> Vec<RetroStepRow>
         }
         let step = normalize_step(step_raw);
         let verdict = normalize_verdict(cols[3]);
-        out.push(RetroStepRow {
+        let row = RetroStepRow {
             repo: repo.to_string(),
             feature: feature.to_string(),
-            step,
+            step: step.clone(),
             verdict,
             cost: cols[1].to_string(),
             caught: cols[2].to_string(),
-        });
+        };
+        if let Some(&idx) = seen.get(&step) {
+            if verdict_rank(&row.verdict) > verdict_rank(&out[idx].verdict) {
+                out[idx] = row;
+            }
+        } else {
+            seen.insert(step, out.len());
+            out.push(row);
+        }
     }
     out
+}
+
+fn verdict_rank(verdict: &str) -> u8 {
+    match verdict {
+        "cut" => 3,
+        "tune" => 2,
+        "keep" => 1,
+        _ => 0,
+    }
 }
 
 fn strip_numbers_block(text: &str) -> String {
@@ -301,6 +319,11 @@ fn backfill_red_gates(db: &Db, data_dir: &Path, repo: &Path, repo_s: &str) -> Re
             continue;
         }
         let (class, sig) = crate::learn::classify::classify_gate_failure(&bytes, &patterns, false);
+        if g.failure_class.as_deref() == Some(class.as_str())
+            && g.failure_sig.as_deref() == Some(sig.as_str())
+        {
+            continue;
+        }
         db.update_gate_failure(g.id, &class, &sig)?;
         n += 1;
     }
@@ -328,7 +351,7 @@ fn unclassified_red_gates(db: &Db, repo: &str) -> Result<Vec<GateRow>> {
          WHERE r.repo = ?1
            AND g.source = 'driver'
            AND g.red = 1
-           AND g.failure_class IS NULL
+           AND (g.failure_class IS NULL OR g.failure_class = 'other')
            AND g.checkpoint IS NOT NULL
            AND g.attempt IS NOT NULL",
     )?;
@@ -515,5 +538,51 @@ pub fn best_effort_feature_log(dir: &Path, err: &mut dyn std::io::Write) {
         Err(e) => {
             let _ = std::io::Write::write_fmt(err, format_args!("learn sync: {e}\n"));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_retro_steps_deduplicates_normalized_steps_keeping_worst_verdict() {
+        let tune_then_keep = "# Retro\n\n## Cost vs catch\n\
+            | Step | Cost | Caught | Verdict |\n\
+            |---|---|---|---|\n\
+            | Inner loop | 2m | lint | keep |\n\
+            | Polish — second opinion | 5m | 1 bug | tune |\n\
+            | Polish — second opinion fallback | 1m | nothing | keep |\n";
+        let rows = parse_retro_steps("/repo", "001", tune_then_keep);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].step, "inner_loop");
+        assert_eq!(rows[1].step, "polish_second_opinion");
+        assert_eq!(rows[1].verdict, "tune");
+        assert_eq!(rows[1].cost, "5m");
+
+        let keep_then_cut = "# Retro\n\n## Cost vs catch\n\
+            | Step | Cost | Caught | Verdict |\n\
+            |---|---|---|---|\n\
+            | Polish — second opinion | 1m | nothing | keep |\n\
+            | Prove | 3m | 0 | keep |\n\
+            | Polish — second opinion fallback | 8m | noise | cut |\n";
+        let rows = parse_retro_steps("/repo", "002", keep_then_cut);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].step, "polish_second_opinion");
+        assert_eq!(rows[0].verdict, "cut");
+        assert_eq!(rows[0].cost, "8m");
+        assert_eq!(rows[1].step, "prove");
+
+        let keep_then_keep = "# Retro\n\n## Cost vs catch\n\
+            | Step | Cost | Caught | Verdict |\n\
+            |---|---|---|---|\n\
+            | Polish — second opinion | 4m | first | keep |\n\
+            | Polish — second opinion fallback | 9m | second | keep |\n";
+        let rows = parse_retro_steps("/repo", "003", keep_then_keep);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].step, "polish_second_opinion");
+        assert_eq!(rows[0].verdict, "keep");
+        assert_eq!(rows[0].cost, "4m");
+        assert_eq!(rows[0].caught, "first");
     }
 }
