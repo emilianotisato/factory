@@ -1679,18 +1679,6 @@ fn base_ref_resolver_handles_origin_only_default_branch_across_leaks_review_retr
         );
     };
     let base = tempfile::tempdir().unwrap();
-    let origin = base.path().join("origin.git");
-    run(
-        base.path(),
-        &[
-            "init",
-            "-q",
-            "--bare",
-            "-b",
-            "main",
-            origin.to_str().unwrap(),
-        ],
-    );
     let seed = base.path().join("seed");
     run(
         base.path(),
@@ -1701,11 +1689,17 @@ fn base_ref_resolver_handles_origin_only_default_branch_across_leaks_review_retr
     fs::write(seed.join("README"), "seed\n").unwrap();
     run(&seed, &["add", "README"]);
     run(&seed, &["commit", "-q", "-m", "init"]);
+    let origin = base.path().join("origin.git");
     run(
-        &seed,
-        &["remote", "add", "origin", origin.to_str().unwrap()],
+        base.path(),
+        &[
+            "clone",
+            "--bare",
+            "-q",
+            seed.to_str().unwrap(),
+            origin.to_str().unwrap(),
+        ],
     );
-    run(&seed, &["push", "-q", "origin", "main"]);
     let repo = base.path().join("repo");
     run(
         base.path(),

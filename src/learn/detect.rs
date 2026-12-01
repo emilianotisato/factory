@@ -11,8 +11,81 @@ use crate::db::Db;
 use crate::docs::board::{self, read_regular_capped};
 use crate::pack::Part;
 
+pub const WINDOW_FEATURES: usize = 10;
 const PACK_BLOAT_CHARS: usize = 50_000;
 const TOOL_OTHER_MIN: i64 = 100;
+
+struct RecentFeatures(HashMap<String, HashSet<String>>);
+
+impl RecentFeatures {
+    fn contains(&self, repo: &str, feature: &str) -> bool {
+        self.0
+            .get(repo)
+            .is_some_and(|features| features.contains(feature))
+    }
+}
+
+fn recent_features(db: &Db) -> Result<RecentFeatures> {
+    let mut by_repo: HashMap<String, HashMap<String, Option<String>>> = HashMap::new();
+
+    for sql in [
+        "SELECT repo, feature, MAX(NULLIF(started_at, '')) FROM runs GROUP BY repo, feature",
+        "SELECT repo, feature, MAX(NULLIF(ts, '')) FROM log_entries GROUP BY repo, feature",
+    ] {
+        let mut stmt = db.conn().prepare(sql)?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, Option<String>>(2)?,
+            ))
+        })?;
+        for row in rows {
+            let (repo, feature, ts) = row?;
+            let slot = by_repo
+                .entry(repo)
+                .or_default()
+                .entry(feature)
+                .or_insert(None);
+            if ts > *slot {
+                *slot = ts;
+            }
+        }
+    }
+
+    for sql in [
+        "SELECT DISTINCT repo, feature FROM findings",
+        "SELECT DISTINCT repo, feature FROM retro_steps",
+    ] {
+        let mut stmt = db.conn().prepare(sql)?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        for row in rows {
+            let (repo, feature) = row?;
+            by_repo
+                .entry(repo)
+                .or_default()
+                .entry(feature)
+                .or_insert(None);
+        }
+    }
+
+    let mut out = HashMap::new();
+    for (repo, features) in by_repo {
+        let mut ranked: Vec<(String, Option<String>)> = features.into_iter().collect();
+        ranked.sort_by(|(fa, ta), (fb, tb)| {
+            tb.cmp(ta).then_with(|| {
+                (fb.parse::<u64>().ok(), fb.as_str()).cmp(&(fa.parse::<u64>().ok(), fa.as_str()))
+            })
+        });
+        let keep: HashSet<String> = ranked
+            .into_iter()
+            .take(WINDOW_FEATURES)
+            .map(|(f, _)| f)
+            .collect();
+        out.insert(repo, keep);
+    }
+    Ok(RecentFeatures(out))
+}
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct Scar {
@@ -115,13 +188,14 @@ pub fn unharvested_shipped(repos: &[PathBuf]) -> Vec<UnharvestedRepo> {
 }
 
 pub fn detect(db: &Db, scope_repo: Option<&Path>, all_repos: bool) -> Result<Vec<Scar>> {
+    let recent = recent_features(db)?;
     let mut scars = Vec::new();
-    scars.extend(detect_gate_red_rate(db)?);
-    scars.extend(detect_block_scars(db)?);
-    scars.extend(detect_finding_blind_spot(db)?);
-    scars.extend(detect_review_signal(db)?);
-    scars.extend(detect_retro_tune_cluster(db)?);
-    scars.extend(detect_pack_or_telemetry_anomaly(db)?);
+    scars.extend(detect_gate_red_rate(db, &recent)?);
+    scars.extend(detect_block_scars(db, &recent)?);
+    scars.extend(detect_finding_blind_spot(db, &recent)?);
+    scars.extend(detect_review_signal(db, &recent)?);
+    scars.extend(detect_retro_tune_cluster(db, &recent)?);
+    scars.extend(detect_pack_or_telemetry_anomaly(db, &recent)?);
     Ok(filter_scope(scars, scope_repo, all_repos))
 }
 
@@ -199,8 +273,8 @@ struct BlockRec {
     key: String,
 }
 
-fn load_blocks(db: &Db) -> Result<Vec<BlockRec>> {
-    let sql = "SELECT e.run_id, e.kind, e.payload, r.repo
+fn load_blocks(db: &Db, recent: &RecentFeatures) -> Result<Vec<BlockRec>> {
+    let sql = "SELECT e.run_id, e.kind, e.payload, r.repo, r.feature
                FROM events e JOIN runs r ON r.id = e.run_id
                WHERE e.kind IN ('checkpoint_blocked','closeout_blocked','slice_blocked')
                ORDER BY e.run_id, e.seq";
@@ -211,12 +285,16 @@ fn load_blocks(db: &Db) -> Result<Vec<BlockRec>> {
             r.get::<_, String>(1)?,
             r.get::<_, String>(2)?,
             r.get::<_, String>(3)?,
+            r.get::<_, String>(4)?,
         ))
     })?;
     let mut out = Vec::new();
     let mut seen = HashSet::new();
     for row in rows.flatten() {
-        let (run_id, _kind, payload, repo) = row;
+        let (run_id, _kind, payload, repo, feature) = row;
+        if !recent.contains(&repo, &feature) {
+            continue;
+        }
         let Ok(v) = serde_json::from_str::<Value>(&payload) else {
             continue;
         };
@@ -254,13 +332,26 @@ fn load_blocks(db: &Db) -> Result<Vec<BlockRec>> {
     Ok(out)
 }
 
-fn load_answers(db: &Db) -> Result<HashMap<(String, String), String>> {
-    let sql = "SELECT run_id, payload FROM events WHERE kind = 'block_answered' ORDER BY seq";
+fn load_answers(db: &Db, recent: &RecentFeatures) -> Result<HashMap<(String, String), String>> {
+    let sql = "SELECT e.run_id, e.payload, r.repo, r.feature
+               FROM events e JOIN runs r ON r.id = e.run_id
+               WHERE e.kind = 'block_answered'
+               ORDER BY e.seq";
     let mut stmt = db.conn().prepare(sql)?;
-    let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+    let rows = stmt.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, String>(3)?,
+        ))
+    })?;
     let mut out = HashMap::new();
     for row in rows.flatten() {
-        let (run_id, payload) = row;
+        let (run_id, payload, repo, feature) = row;
+        if !recent.contains(&repo, &feature) {
+            continue;
+        }
         let Ok(v) = serde_json::from_str::<Value>(&payload) else {
             continue;
         };
@@ -288,9 +379,9 @@ fn is_rubber_stamp(text: &str) -> bool {
     )
 }
 
-fn detect_block_scars(db: &Db) -> Result<Vec<Scar>> {
-    let blocks = load_blocks(db)?;
-    let answers = load_answers(db)?;
+fn detect_block_scars(db: &Db, recent: &RecentFeatures) -> Result<Vec<Scar>> {
+    let blocks = load_blocks(db, recent)?;
+    let answers = load_answers(db, recent)?;
     let mut scars = Vec::new();
     let mut rubber_keys: HashSet<(String, String, String)> = HashSet::new();
 
@@ -413,9 +504,9 @@ fn rubber_stamp_scar(
 
 type GateSnap = (bool, bool, Option<String>, String);
 
-fn detect_gate_red_rate(db: &Db) -> Result<Vec<Scar>> {
+fn detect_gate_red_rate(db: &Db, recent: &RecentFeatures) -> Result<Vec<Scar>> {
     let mut scars = Vec::new();
-    let sql = "SELECT g.id, g.run_id, g.red, g.cached, g.failure_class, r.repo
+    let sql = "SELECT g.id, g.run_id, g.red, g.cached, g.failure_class, r.repo, r.feature
                FROM gates g JOIN runs r ON r.id = g.run_id
                WHERE g.source = 'driver' AND g.kind = 'checkpoint'";
     let mut stmt = db.conn().prepare(sql)?;
@@ -427,12 +518,16 @@ fn detect_gate_red_rate(db: &Db) -> Result<Vec<Scar>> {
             r.get::<_, i64>(3)? != 0,
             r.get::<_, Option<String>>(4)?,
             r.get::<_, String>(5)?,
+            r.get::<_, String>(6)?,
         ))
     })?;
 
     let mut by_repo: HashMap<String, Vec<GateSnap>> = HashMap::new();
     for row in rows.flatten() {
-        let (_, run_id, red, cached, fc, repo) = row;
+        let (_, run_id, red, cached, fc, repo, feature) = row;
+        if !recent.contains(&repo, &feature) {
+            continue;
+        }
         by_repo
             .entry(repo)
             .or_default()
@@ -546,13 +641,21 @@ fn detect_gate_red_rate(db: &Db) -> Result<Vec<Scar>> {
         }
     }
 
-    let fix_sql = "SELECT r.repo, e.run_id FROM events e JOIN runs r ON r.id = e.run_id WHERE e.kind = 'fix_empty'";
+    let fix_sql = "SELECT r.repo, r.feature, e.run_id FROM events e JOIN runs r ON r.id = e.run_id WHERE e.kind = 'fix_empty'";
     let mut fix_stmt = db.conn().prepare(fix_sql)?;
-    let fix_rows =
-        fix_stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+    let fix_rows = fix_stmt.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+        ))
+    })?;
     let mut fix_by_repo: HashMap<String, Vec<String>> = HashMap::new();
     for row in fix_rows.flatten() {
-        let (repo, run_id) = row;
+        let (repo, feature, run_id) = row;
+        if !recent.contains(&repo, &feature) {
+            continue;
+        }
         fix_by_repo.entry(repo).or_default().push(run_id);
     }
     for (repo, runs) in fix_by_repo {
@@ -574,23 +677,27 @@ fn detect_gate_red_rate(db: &Db) -> Result<Vec<Scar>> {
     Ok(scars)
 }
 
-fn detect_finding_blind_spot(db: &Db) -> Result<Vec<Scar>> {
+fn detect_finding_blind_spot(db: &Db, recent: &RecentFeatures) -> Result<Vec<Scar>> {
     let mut scars = Vec::new();
-    let sql = "SELECT repo, category, file, severity, disposition, run_id FROM findings";
+    let sql = "SELECT repo, feature, category, file, severity, disposition, run_id FROM findings";
     let mut stmt = db.conn().prepare(sql)?;
     let rows = stmt.query_map([], |r| {
         Ok((
             r.get::<_, String>(0)?,
             r.get::<_, String>(1)?,
-            r.get::<_, Option<String>>(2)?,
-            r.get::<_, String>(3)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, Option<String>>(3)?,
             r.get::<_, String>(4)?,
             r.get::<_, String>(5)?,
+            r.get::<_, String>(6)?,
         ))
     })?;
     let mut active: Vec<(String, String, Option<String>, String)> = Vec::new();
     for row in rows.flatten() {
-        let (repo, cat, file, sev, disp, run_id) = row;
+        let (repo, feature, cat, file, sev, disp, run_id) = row;
+        if !recent.contains(&repo, &feature) {
+            continue;
+        }
         if disp == "rebutted" {
             continue;
         }
@@ -669,20 +776,29 @@ fn detect_finding_blind_spot(db: &Db) -> Result<Vec<Scar>> {
         active.iter().map(|(r, _, _, _)| r.clone()).collect();
     let all_repos: BTreeSet<String> = db
         .conn()
-        .prepare("SELECT DISTINCT repo FROM runs")?
-        .query_map([], |r| r.get(0))?
+        .prepare("SELECT DISTINCT repo, feature FROM runs")?
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
         .flatten()
+        .filter(|(repo, feature)| recent.contains(repo, feature))
+        .map(|(repo, _)| repo)
         .collect();
     for repo in all_repos {
         if repos_with_findings.contains(&repo) {
             continue;
         }
-        let sql =
-            "SELECT id, findings_high FROM runs WHERE repo = ?1 AND findings_high IS NOT NULL";
+        let sql = "SELECT id, feature, findings_high FROM runs WHERE repo = ?1 AND findings_high IS NOT NULL";
         let mut stmt = db.conn().prepare(sql)?;
         let runs: Vec<(String, i64)> = stmt
-            .query_map(params![repo], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .query_map(params![repo], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)?,
+                ))
+            })?
             .flatten()
+            .filter(|(_, feature, _)| recent.contains(&repo, feature))
+            .map(|(id, _, h)| (id, h))
             .collect();
         if runs.len() < 5 {
             continue;
@@ -707,13 +823,23 @@ fn detect_finding_blind_spot(db: &Db) -> Result<Vec<Scar>> {
     Ok(scars)
 }
 
-fn detect_review_signal(db: &Db) -> Result<Vec<Scar>> {
+fn detect_review_signal(db: &Db, recent: &RecentFeatures) -> Result<Vec<Scar>> {
     let mut scars = Vec::new();
-    let changed_sql = "SELECT repo, title, entry_id FROM log_entries WHERE verdict = 'changed'";
+    let changed_sql =
+        "SELECT repo, feature, title, entry_id FROM log_entries WHERE verdict = 'changed'";
     let mut stmt = db.conn().prepare(changed_sql)?;
     let rows: Vec<(String, String, String)> = stmt
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+            ))
+        })?
         .flatten()
+        .filter(|(repo, feature, _, _)| recent.contains(repo, feature))
+        .map(|(repo, _, title, id)| (repo, title, id))
         .collect();
     let mut by_repo: HashMap<String, Vec<(String, String)>> = HashMap::new();
     for (repo, title, id) in rows {
@@ -750,11 +876,30 @@ fn detect_review_signal(db: &Db) -> Result<Vec<Scar>> {
         }
     }
 
-    let decide_sql = "SELECT repo, entry_id, verdict FROM log_entries WHERE kind = 'review' AND ref_id IS NOT NULL AND verdict IS NOT NULL";
+    let decide_sql = "SELECT r.repo, r.feature, r.entry_id, r.verdict
+                      FROM log_entries r
+                      JOIN log_entries d
+                        ON d.repo = r.repo
+                       AND d.feature = r.feature
+                       AND d.entry_id = r.ref_id
+                       AND d.kind = 'decision'
+                       AND d.flag = 'decide'
+                      WHERE r.kind = 'review'
+                        AND r.ref_id IS NOT NULL
+                        AND r.verdict IS NOT NULL";
     let mut dstmt = db.conn().prepare(decide_sql)?;
     let reviewed: Vec<(String, String, String)> = dstmt
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+            ))
+        })?
         .flatten()
+        .filter(|(repo, feature, _, _)| recent.contains(repo, feature))
+        .map(|(repo, _, eid, verdict)| (repo, eid, verdict))
         .collect();
     let mut by_repo_rev: HashMap<String, Vec<(String, String)>> = HashMap::new();
     for (repo, eid, verdict) in reviewed {
@@ -786,13 +931,23 @@ fn detect_review_signal(db: &Db) -> Result<Vec<Scar>> {
     Ok(scars)
 }
 
-fn detect_retro_tune_cluster(db: &Db) -> Result<Vec<Scar>> {
+fn detect_retro_tune_cluster(db: &Db, recent: &RecentFeatures) -> Result<Vec<Scar>> {
     let mut scars = Vec::new();
-    let sql = "SELECT repo, step, verdict FROM retro_steps WHERE verdict IN ('tune','cut')";
+    let sql =
+        "SELECT repo, feature, step, verdict FROM retro_steps WHERE verdict IN ('tune','cut')";
     let mut stmt = db.conn().prepare(sql)?;
     let rows: Vec<(String, String, String)> = stmt
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+            ))
+        })?
         .flatten()
+        .filter(|(repo, feature, _, _)| recent.contains(repo, feature))
+        .map(|(repo, _, step, verdict)| (repo, step, verdict))
         .collect();
     let mut by_repo_step: HashMap<(String, String), u64> = HashMap::new();
     for (repo, step, _) in &rows {
@@ -841,9 +996,9 @@ fn detect_retro_tune_cluster(db: &Db) -> Result<Vec<Scar>> {
     Ok(scars)
 }
 
-fn detect_pack_or_telemetry_anomaly(db: &Db) -> Result<Vec<Scar>> {
+fn detect_pack_or_telemetry_anomaly(db: &Db, recent: &RecentFeatures) -> Result<Vec<Scar>> {
     let mut scars = Vec::new();
-    let sql = "SELECT w.id, w.run_id, w.role, w.pack_parts, w.provider, r.repo
+    let sql = "SELECT w.id, w.run_id, w.role, w.pack_parts, w.provider, r.repo, r.feature
                FROM workers w JOIN runs r ON r.id = w.run_id
                WHERE w.pack_parts IS NOT NULL";
     let mut stmt = db.conn().prepare(sql)?;
@@ -855,12 +1010,16 @@ fn detect_pack_or_telemetry_anomaly(db: &Db) -> Result<Vec<Scar>> {
             r.get::<_, String>(3)?,
             r.get::<_, Option<String>>(4)?,
             r.get::<_, String>(5)?,
+            r.get::<_, String>(6)?,
         ))
     })?;
     let mut bloat_workers: HashMap<(String, String), HashSet<i64>> = HashMap::new();
     let mut bloat_runs: HashMap<(String, String), Vec<String>> = HashMap::new();
     for row in rows.flatten() {
-        let (wid, run_id, role, parts_json, _provider, _repo) = row;
+        let (wid, run_id, role, parts_json, _provider, repo, feature) = row;
+        if !recent.contains(&repo, &feature) {
+            continue;
+        }
         let Ok(parts) = serde_json::from_str::<Vec<Part>>(&parts_json) else {
             continue;
         };
@@ -898,11 +1057,25 @@ fn detect_pack_or_telemetry_anomaly(db: &Db) -> Result<Vec<Scar>> {
         }
     }
 
-    let tel_sql = "SELECT DISTINCT w.provider FROM tool_calls t
+    let tel_sql = "SELECT DISTINCT w.provider, r.repo, r.feature FROM tool_calls t
                    JOIN workers w ON w.id = t.worker_id
+                   JOIN runs r ON r.id = t.run_id
                    WHERE t.tool = 'CompletedAtMs' AND w.provider IS NOT NULL";
     let mut tel_stmt = db.conn().prepare(tel_sql)?;
-    let providers: Vec<String> = tel_stmt.query_map([], |r| r.get(0))?.flatten().collect();
+    let providers: Vec<String> = tel_stmt
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })?
+        .flatten()
+        .filter(|(_, repo, feature)| recent.contains(repo, feature))
+        .map(|(provider, _, _)| provider)
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
     if !providers.is_empty() {
         scars.push(make_scar(
             "pack_or_telemetry_anomaly",
@@ -918,28 +1091,46 @@ fn detect_pack_or_telemetry_anomaly(db: &Db) -> Result<Vec<Scar>> {
         ));
     }
 
-    let other_sql = "SELECT COUNT(*) FROM tool_calls WHERE in_subagent = 0";
-    let total: i64 = db.conn().query_row(other_sql, [], |r| r.get(0))?;
-    if total >= TOOL_OTHER_MIN {
-        let other: i64 = db.conn().query_row(
-            "SELECT COUNT(*) FROM tool_calls WHERE in_subagent = 0 AND kind = 'other'",
-            [],
-            |r| r.get(0),
-        )?;
-        if other as f64 / total as f64 > 0.5 {
-            scars.push(make_scar(
-                "pack_or_telemetry_anomaly",
-                "factory",
-                "tool_other_rate",
-                Vec::new(),
-                "High unclassified tool call rate",
-                &format!("{other}/{total} kind=other"),
-                other as u64,
-                Vec::new(),
-                "guardrail",
-                "guard: tool call classification",
-            ));
+    let other_sql =
+        "SELECT r.repo, r.feature, COUNT(*), SUM(CASE WHEN t.kind = 'other' THEN 1 ELSE 0 END)
+                     FROM tool_calls t
+                     JOIN runs r ON r.id = t.run_id
+                     WHERE t.in_subagent = 0
+                     GROUP BY r.repo, r.feature";
+    let mut other_stmt = db.conn().prepare(other_sql)?;
+    let mut total: i64 = 0;
+    let mut other: i64 = 0;
+    for row in other_stmt
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, i64>(3)?,
+            ))
+        })?
+        .flatten()
+    {
+        let (repo, feature, n_total, n_other) = row;
+        if !recent.contains(&repo, &feature) {
+            continue;
         }
+        total += n_total;
+        other += n_other;
+    }
+    if total >= TOOL_OTHER_MIN && other as f64 / total as f64 > 0.5 {
+        scars.push(make_scar(
+            "pack_or_telemetry_anomaly",
+            "factory",
+            "tool_other_rate",
+            Vec::new(),
+            "High unclassified tool call rate",
+            &format!("{other}/{total} kind=other"),
+            other as u64,
+            Vec::new(),
+            "guardrail",
+            "guard: tool call classification",
+        ));
     }
     Ok(scars)
 }
@@ -1075,5 +1266,135 @@ mod tests {
         assert_eq!(capped.len(), 3);
         let detectors: HashSet<_> = capped.iter().map(|s| s.detector.as_str()).collect();
         assert_eq!(detectors.len(), 3);
+    }
+
+    fn seed_test_run(db: &Db, id: &str, repo: &str, feature: &str, started_at: &str) {
+        db.conn()
+            .execute(
+                "INSERT INTO runs (id, repo, feature, branch, started_at, finished_at, phase, budget_weighted_tokens)
+                 VALUES (?1, ?2, ?3, NULL, ?4, '2026-11-28T01:00:00Z', 'finished', 1000)",
+                params![id, repo, feature, started_at],
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn recent_features_ranks_by_activity_then_feature_id_per_repo() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let db = Db::open(&dir.path().join("factory.db")).unwrap();
+
+        for i in 1..=9_u32 {
+            let feat = format!("{i:03}");
+            let ts = format!("2026-11-{:02}T00:00:00Z", i + 1);
+            seed_test_run(&db, &format!("r-{feat}"), "/repo/a", &feat, &ts);
+        }
+        seed_test_run(&db, "r-020", "/repo/a", "020", "2026-11-01T00:00:00Z");
+        db.replace_feature_log_entries(
+            "/repo/a",
+            "020",
+            &[crate::db::LogEntryRow {
+                repo: "/repo/a".into(),
+                feature: "020".into(),
+                entry_id: "log-entry-bump".into(),
+                kind: "decision".into(),
+                ts: "2026-11-25T00:00:00Z".into(),
+                slice: None,
+                phase: None,
+                flag: None,
+                ref_id: None,
+                verdict: None,
+                title: "bump".into(),
+                body: String::new(),
+            }],
+        )
+        .unwrap();
+
+        for feat in ["030", "031"] {
+            db.replace_feature_retro_steps(
+                "/repo/a",
+                feat,
+                &[crate::db::RetroStepRow {
+                    repo: "/repo/a".into(),
+                    feature: feat.into(),
+                    step: "Inner loop".into(),
+                    verdict: "tune".into(),
+                    cost: "1".into(),
+                    caught: "x".into(),
+                }],
+            )
+            .unwrap();
+        }
+
+        seed_test_run(&db, "r-b1", "/repo/b", "001", "2026-10-01T00:00:00Z");
+
+        let recent = recent_features(&db).unwrap();
+        assert!(recent.contains("/repo/a", "020"));
+        for i in 1..=9_u32 {
+            assert!(recent.contains("/repo/a", &format!("{i:03}")));
+        }
+        assert!(!recent.contains("/repo/a", "030"));
+        assert!(!recent.contains("/repo/a", "031"));
+        assert!(recent.contains("/repo/b", "001"));
+    }
+
+    #[test]
+    fn window_excludes_old_fallback_findings_and_telemetry() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let db = Db::open(&dir.path().join("factory.db")).unwrap();
+
+        for i in 1..=12_u32 {
+            let feat = format!("{i:03}");
+            let ts = format!("2026-11-{i:02}T00:00:00Z");
+            seed_test_run(&db, &format!("run-{feat}"), "/repo/x", &feat, &ts);
+        }
+        for j in 0..5_u32 {
+            let run = format!("old-high-{j}");
+            seed_test_run(&db, &run, "/repo/x", "001", "2026-11-01T00:00:00Z");
+            db.conn()
+                .execute(
+                    "UPDATE runs SET findings_high = 5 WHERE id = ?1",
+                    params![run],
+                )
+                .unwrap();
+        }
+
+        let wid = db
+            .insert_worker(
+                "run-001",
+                "build",
+                Some(1),
+                None,
+                "s1",
+                "m",
+                "high",
+                "2026-11-01T00:00:00Z",
+            )
+            .unwrap();
+        db.set_worker_provider(wid, "cursor").unwrap();
+        let calls: Vec<crate::db::ToolCallInsert<'_>> = (0..120)
+            .map(|seq| crate::db::ToolCallInsert {
+                run_id: "run-001",
+                worker_id: wid,
+                seq,
+                tool: if seq == 0 { "CompletedAtMs" } else { "weird" },
+                kind: "other",
+                result_chars: None,
+                target_hash: "h",
+                repeat_in_worker: false,
+                repeat_in_run: false,
+                ts: None,
+                label_followup: None,
+                label_expanded: None,
+                pack_doc: false,
+                in_subagent: false,
+            })
+            .collect();
+        db.insert_tool_calls(&calls).unwrap();
+
+        let scars = detect(&db, None, true).unwrap();
+        assert!(
+            scars.is_empty(),
+            "expected old fallback findings and telemetry to be excluded, got: {scars:?}"
+        );
     }
 }

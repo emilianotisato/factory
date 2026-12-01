@@ -473,19 +473,6 @@ mod tests {
 
     fn origin_only_main_repo() -> tempfile::TempDir {
         let base = tempfile::tempdir().unwrap();
-        let origin = base.path().join("origin.git");
-        git(
-            base.path(),
-            &[
-                "init",
-                "-q",
-                "--bare",
-                "-b",
-                "main",
-                origin.to_str().unwrap(),
-            ],
-        )
-        .unwrap();
         let seed = base.path().join("seed");
         git(
             base.path(),
@@ -501,12 +488,18 @@ mod tests {
         fs::write(seed.join("README"), "seed\n").unwrap();
         git(seed.as_path(), &["add", "README"]).unwrap();
         git(seed.as_path(), &["commit", "-q", "-m", "init"]).unwrap();
+        let origin = base.path().join("origin.git");
         git(
-            seed.as_path(),
-            &["remote", "add", "origin", origin.to_str().unwrap()],
+            base.path(),
+            &[
+                "clone",
+                "--bare",
+                "-q",
+                seed.to_str().unwrap(),
+                origin.to_str().unwrap(),
+            ],
         )
         .unwrap();
-        git(seed.as_path(), &["push", "-q", "origin", "main"]).unwrap();
         let work = base.path().join("work");
         git(
             base.path(),

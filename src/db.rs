@@ -1181,9 +1181,9 @@ impl Db {
     }
 
     pub fn insert_tool_calls(&self, rows: &[ToolCallInsert]) -> Result<()> {
-        let tx = self.conn.unchecked_transaction()?;
+        let sp = Savepoint::new(&self.conn, "insert_tool_calls")?;
         {
-            let mut stmt = tx.prepare(
+            let mut stmt = self.conn.prepare(
                 "INSERT INTO tool_calls (run_id, worker_id, seq, tool, kind, result_chars, target_hash,
                                          repeat_in_worker, repeat_in_run, ts, label_followup,
                                          label_expanded, pack_doc, in_subagent)
@@ -1208,7 +1208,7 @@ impl Db {
                 ])?;
             }
         }
-        tx.commit()?;
+        sp.commit()?;
         Ok(())
     }
 
@@ -1345,6 +1345,51 @@ impl Db {
         )?;
         let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
         Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+}
+
+struct Savepoint<'a> {
+    conn: &'a Connection,
+    name: &'static str,
+    committed: bool,
+    outermost: bool,
+}
+
+impl<'a> Savepoint<'a> {
+    fn new(conn: &'a Connection, name: &'static str) -> Result<Self> {
+        let outermost = conn.is_autocommit();
+        conn.execute_batch(&format!("SAVEPOINT {name}"))?;
+        Ok(Self {
+            conn,
+            name,
+            committed: false,
+            outermost,
+        })
+    }
+
+    fn commit(mut self) -> Result<()> {
+        let res = self
+            .conn
+            .execute_batch(&format!("RELEASE SAVEPOINT {}", self.name));
+        if res.is_ok() {
+            self.committed = true;
+        }
+        Ok(res?)
+    }
+}
+
+impl Drop for Savepoint<'_> {
+    fn drop(&mut self) {
+        if !self.committed {
+            if self.outermost {
+                let _ = self.conn.execute_batch("ROLLBACK");
+            } else {
+                let _ = self.conn.execute_batch(&format!(
+                    "ROLLBACK TO SAVEPOINT {}; RELEASE SAVEPOINT {};",
+                    self.name, self.name
+                ));
+            }
+        }
     }
 }
 
@@ -1758,5 +1803,54 @@ mod tests {
         assert_eq!(rows[0].model.as_deref(), Some("opus"));
         assert_eq!(rows[0].provider, None);
         assert_eq!(rows[1].provider.as_deref(), Some("codex"));
+    }
+
+    #[test]
+    fn insert_tool_calls_nests_inside_an_open_transaction() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = store(&dir);
+        let wid = db
+            .insert_worker("r1", "build", Some(1), None, "s1", "m", "high", "then")
+            .unwrap();
+        let row = |seq: u32| ToolCallInsert {
+            run_id: "r1",
+            worker_id: wid,
+            seq,
+            tool: "Read",
+            kind: "read",
+            result_chars: Some(12),
+            target_hash: "h1",
+            repeat_in_worker: false,
+            repeat_in_run: false,
+            ts: None,
+            label_followup: None,
+            label_expanded: None,
+            pack_doc: false,
+            in_subagent: false,
+        };
+
+        let tx = db.conn().unchecked_transaction().unwrap();
+        db.insert_tool_calls(&[row(1), row(2)]).unwrap();
+        tx.rollback().unwrap();
+        assert!(db.tool_calls("r1").unwrap().is_empty());
+
+        db.insert_tool_calls(&[row(1)]).unwrap();
+        let committed = db.tool_calls("r1").unwrap();
+        assert_eq!(committed.len(), 1);
+        assert_eq!(committed[0].seq, 1);
+
+        db.conn()
+            .execute_batch(
+                "CREATE TRIGGER fail_seq_3 BEFORE INSERT ON tool_calls
+                 WHEN NEW.seq = 3
+                 BEGIN SELECT RAISE(ABORT, 'injected'); END;",
+            )
+            .unwrap();
+        assert!(db.insert_tool_calls(&[row(2), row(3)]).is_err());
+        assert_eq!(db.tool_calls("r1").unwrap().len(), 1);
+
+        db.conn().execute_batch("DROP TRIGGER fail_seq_3;").unwrap();
+        db.insert_tool_calls(&[row(2)]).unwrap();
+        assert_eq!(db.tool_calls("r1").unwrap().len(), 2);
     }
 }

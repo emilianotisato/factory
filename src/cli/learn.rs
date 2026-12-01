@@ -9,7 +9,7 @@ use crate::db::Db;
 use crate::error::{io, json};
 use crate::learn::detect::{self, Scar, UnharvestedRepo};
 use crate::learn::proposals::{self, EvaluatedProposal};
-use crate::learn::sync::{self, SyncSummary};
+use crate::learn::sync::{self, SyncError, SyncSummary};
 use crate::paths;
 use crate::run::Run;
 use clap::{Args, Subcommand};
@@ -79,6 +79,7 @@ pub enum LearnVerb {
 
 #[derive(Serialize)]
 struct LearnJson {
+    window_features: usize,
     sync: Option<SyncSummary>,
     due_proposals: Vec<EvaluatedProposal>,
     scars: Vec<Scar>,
@@ -126,9 +127,28 @@ pub fn learn(args: &LearnArgs, out: &mut dyn Write) -> Result<i32> {
     run_default(args, out)
 }
 
+fn sync_error_field(s: &str) -> String {
+    s.replace(['\r', '\n'], " ")
+}
+
+fn write_sync_errors(errors: &[SyncError], err: &mut dyn Write) {
+    for e in errors {
+        let repo = sync_error_field(&e.repo);
+        let feature = e
+            .feature
+            .as_deref()
+            .map(sync_error_field)
+            .unwrap_or_else(|| "-".into());
+        let step = sync_error_field(&e.step);
+        let msg = sync_error_field(&e.message);
+        let _ = writeln!(err, "learn sync: {repo} {feature} {step}: {msg}");
+    }
+}
+
 fn run_sync(repo: Option<&Path>, as_json: &bool, out: &mut dyn Write) -> Result<i32> {
     let db = Db::open(&Run::db_path(&paths::data_dir()))?;
     let summary = sync::sync(&db, &paths::data_dir(), repo, Path::new("."))?;
+    write_sync_errors(&summary.errors, &mut std::io::stderr());
     if *as_json {
         let line = serde_json::to_string(&summary).map_err(json("serialize learn sync"))?;
         writeln!(out, "{line}").map_err(io("stdout"))?;
@@ -242,7 +262,9 @@ fn run_default(args: &LearnArgs, out: &mut dyn Write) -> Result<i32> {
         None
     } else {
         let repo = args.repo.as_deref();
-        Some(sync::sync(&db, &paths::data_dir(), repo, Path::new("."))?)
+        let summary = sync::sync(&db, &paths::data_dir(), repo, Path::new("."))?;
+        write_sync_errors(&summary.errors, &mut std::io::stderr());
+        Some(summary)
     };
     let scope_repo = scope_filter(args)?;
     let scars = detect::detect(&db, scope_repo.as_deref(), args.all_repos)?;
@@ -253,6 +275,7 @@ fn run_default(args: &LearnArgs, out: &mut dyn Write) -> Result<i32> {
 
     if args.json {
         let body = LearnJson {
+            window_features: detect::WINDOW_FEATURES,
             sync: sync_summary,
             due_proposals: due_proposals.clone(),
             scars: capped.clone(),
@@ -261,7 +284,12 @@ fn run_default(args: &LearnArgs, out: &mut dyn Write) -> Result<i32> {
         let line = serde_json::to_string(&body).map_err(json("serialize learn"))?;
         writeln!(out, "{line}").map_err(io("stdout"))?;
     } else if capped.is_empty() && due_proposals.is_empty() {
-        writeln!(out, "no signals above threshold").map_err(io("stdout"))?;
+        writeln!(
+            out,
+            "no signals above threshold in each repo's last {} features",
+            detect::WINDOW_FEATURES
+        )
+        .map_err(io("stdout"))?;
     } else {
         for p in &due_proposals {
             writeln!(
@@ -278,9 +306,17 @@ fn run_default(args: &LearnArgs, out: &mut dyn Write) -> Result<i32> {
             )
             .map_err(io("stdout"))?;
         }
-        for s in &capped {
-            for line in format_scar_lines(s) {
-                writeln!(out, "{line}").map_err(io("stdout"))?;
+        if !capped.is_empty() {
+            writeln!(
+                out,
+                "scars from each repo's last {} features",
+                detect::WINDOW_FEATURES
+            )
+            .map_err(io("stdout"))?;
+            for s in &capped {
+                for line in format_scar_lines(s) {
+                    writeln!(out, "{line}").map_err(io("stdout"))?;
+                }
             }
         }
         if let Some(line) = format_unharvested_line(&unharvested) {
@@ -513,5 +549,47 @@ mod tests {
                 "unharvested shipped: 14 across 6 repo(s) — top (5), mid (3), alpha (2), zeta (2), beta (1), ..."
             )
         );
+    }
+
+    #[test]
+    fn write_sync_errors_formats_feature_and_repo_level_lines() {
+        let errors = vec![
+            SyncError {
+                repo: "/work/demo".into(),
+                feature: Some("001".into()),
+                step: "log".into(),
+                message: "is a\ndirectory".into(),
+            },
+            SyncError {
+                repo: "/work/demo".into(),
+                feature: None,
+                step: "gates".into(),
+                message: "db locked".into(),
+            },
+        ];
+        let mut buf = Vec::new();
+        write_sync_errors(&errors, &mut buf);
+        assert_eq!(
+            String::from_utf8(buf).unwrap(),
+            "learn sync: /work/demo 001 log: is a directory\nlearn sync: /work/demo - gates: db locked\n",
+        );
+
+        let mut buf2 = Vec::new();
+        write_sync_errors(
+            &[SyncError {
+                repo: "/work/demo\nforked".into(),
+                feature: None,
+                step: "log".into(),
+                message: "x".into(),
+            }],
+            &mut buf2,
+        );
+        let line = String::from_utf8(buf2).unwrap();
+        assert_eq!(
+            line.lines().count(),
+            1,
+            "repo newline must not split stderr"
+        );
+        assert!(line.starts_with("learn sync: /work/demo forked "));
     }
 }
