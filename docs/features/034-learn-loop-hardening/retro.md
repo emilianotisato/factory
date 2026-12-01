@@ -40,3 +40,32 @@ No gate tier misfired on this branch. The declared gate is appropriate; checkpoi
 ## Score
 
 4/5 — slices and checkpoint were straightforward; worker shim and targeted-test workaround are the main recurring tax, not the feature work.
+
+## Numbers
+
+<!-- factory:numbers -->
+| role | workers | own | subagents | weighted | minutes | turns |
+|---|---:|---:|---:|---:|---:|---:|
+| build | 3 | 1528051 | — | 1528051 | 21 | 66 |
+| fix | 1 | 93214 | — | 93214 | 3 | 146 |
+| checkpoint | 1 | 245949 | — | 245949 | 6 | 336 |
+| polish | 1 | 294091 | — | 294091 | 2 | 101 |
+| total | 6 | 2161306 | — | 2161306 | 33 | 649 |
+
+Knobs: build agy:gemini-4-neon-high/high user · fix cursor:composer-2.5 user/default · checkpoint cursor:composer-2.5 user/default · polish cursor:composer-2.5 user/default · budget 30000000 default · lanes 4 · factory 0.21.1 · agy 1.5.20 · cursor 2026.11.22-e9042b2
+
+Hypothesis: none
+
+quality: gate_red 1 · worker_gate_red 0 · fix_commits 1 · ci_red_rounds 0 · ci_reruns 0 · findings high=0 medium=1 low=6 fixed=6 parked=0 · decisions 1 decide 0 blocks 2
+
+Pack (build): slice 7395 · prd_sections 4408 · log 2054 · outline 9338 · lookup 1115 · contract 3810 · autonomy 10282 · lane_env 200 · inner_loop 191 · block_and_answer 997 · total 39790 · start_context 12110
+
+Compared with:
+
+| run | feature | weighted | slices | per slice | lines changed | per line | comment share | id hits |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| 034-20261130-42fd (this run) | 034 | 2161306 | 2 | 1080653 | 1831 | 1180 | 0.0% | 0 |
+| 033-20261129-571c | 033 | 1008137 | 2 | 504069 | 901 | 1119 | 0.0% | 0 |
+| 032-20261128-063d | 032 | 6243513 | 5 | 1248703 | 5476 | 1140 | 0.1% | 0 |
+| 031-20261127-a312 | 031 | 5228400 | 4 | 1307100 | 2748 | 1903 | 0.0% | 0 |
+<!-- /factory:numbers -->
