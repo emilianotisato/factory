@@ -373,17 +373,27 @@ fn docs_check_feature_ctx_def_generated_leaks_attributes_and_local_pr_note() {
     let body = "## Ship heading — x\n\nBody.\n";
     let noted = local_ci_note_body(body);
     assert!(
-        noted.contains("squash-merge commit message on merge"),
+        noted.contains("remote CI watch was skipped; local gates passed on this branch."),
         "{noted}"
     );
     assert!(!noted.contains("[skip ci]"), "{noted}");
+    assert!(!noted.contains("skip-CI"), "{noted}");
+    assert!(!noted.contains("squash-merge"), "{noted}");
     assert_eq!(local_ci_note_body(&noted), noted);
 
     let deliver = fs::read_to_string(crate_root().join("skills/deliver/SKILL.md")).unwrap();
+    assert!(
+        !deliver.contains("[skip ci]"),
+        "deliver/SKILL.md must not mention [skip ci]"
+    );
+    assert!(
+        !deliver.contains("skip-CI"),
+        "deliver/SKILL.md must not mention skip-CI"
+    );
     assert_unique_passage(
-        "deliver/SKILL.md squash merge",
+        "deliver/SKILL.md draft-silent local CI",
         &deliver,
-        "Also strip any skip-CI lines from GitHub's default squash-merge commit message so `main` workflows still run on merge.",
+        "With `ci` `\"local\"`, add that remote CI watch was skipped and draft-silent PR workflows (`if: github.event.pull_request.draft == false`) keep draft pushes quiet without commit tags.",
     );
     let version = env!("CARGO_PKG_VERSION");
     let register =

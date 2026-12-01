@@ -343,7 +343,7 @@ fn gate_skill_carries_ci_economics_guidance() {
         "`concurrency: { group: ..., cancel-in-progress: true }`",
         "add `paths-ignore: ['docs/**', '**.md']`",
         "Never on the workflow behind a required check",
-        "GitHub then skips every `pull_request` run, `ready_for_review` included",
+        "Marking the PR ready for review (`ready_for_review`) is what triggers the check without needing commit tags.",
         "No dependency or build caches",
         "Local parallelism hardcoded on 2-vCPU runners",
         "`coverage: xdebug` without `--coverage`",
@@ -352,6 +352,10 @@ fn gate_skill_carries_ci_economics_guidance() {
     ] {
         assert_unique_passage("gate/references/ci.md", &ci, needle);
     }
+    assert!(
+        !ci.contains("[skip ci]"),
+        "gate/references/ci.md must not mention [skip ci]"
+    );
     let round = section("gate/SKILL.md", "**Round 1", "**Round 2");
     for needle in [
         "[references/ci.md](references/ci.md)",
@@ -639,10 +643,39 @@ fn slice_skill_carries_ui_prove_rules() {
 #[test]
 fn deliver_skill_reminds_to_strip_squash_merge_skip_ci() {
     let text = fs::read_to_string(root().join("skills/deliver/SKILL.md")).unwrap();
+    assert!(
+        !text.contains("[skip ci]"),
+        "deliver/SKILL.md must not mention [skip ci]"
+    );
+    assert!(
+        !text.contains("skip-CI"),
+        "deliver/SKILL.md must not mention skip-CI"
+    );
     assert_unique_passage(
-        "deliver/SKILL.md squash merge",
+        "deliver/SKILL.md draft-silent local CI",
         &text,
-        "Also strip any skip-CI lines from GitHub's default squash-merge commit message so `main` workflows still run on merge.",
+        "With `ci` `\"local\"`, add that remote CI watch was skipped and draft-silent PR workflows (`if: github.event.pull_request.draft == false`) keep draft pushes quiet without commit tags.",
+    );
+}
+
+#[test]
+fn prd_and_slice_skills_wire_authorized_tests_frontmatter() {
+    let prd = fs::read_to_string(root().join("skills/prd/SKILL.md")).unwrap();
+    assert_unique_passage(
+        "prd/SKILL.md authorized_tests frontmatter",
+        &prd,
+        "list their exact `path` or `path::test_name` entries in `authorized_tests: [...]` so `testguard` allows those planned updates.",
+    );
+    assert_unique_passage(
+        "prd/SKILL.md recon authorized_tests",
+        &prd,
+        "record their exact `path` or `path::test_name` entries for frontmatter `authorized_tests`.",
+    );
+    let slice = fs::read_to_string(root().join("skills/slice/SKILL.md")).unwrap();
+    assert_unique_passage(
+        "slice/SKILL.md recon authorized_tests",
+        &slice,
+        "any unlisted pre-existing test file or function a slice's FR legitimately changes must be added to the PRD's frontmatter `authorized_tests` before the run starts",
     );
 }
 

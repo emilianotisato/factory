@@ -25,7 +25,7 @@ jobs:
     if: github.event.pull_request.draft == false
 ```
 
-A draft burns 0 cloud minutes; a multi-push PR costs one check, at merge time. Marking the PR ready for review (`ready_for_review`) is what triggers it, unless the head commit says `[skip ci]`, as a `factory` run in local CI mode leaves it: GitHub then skips every `pull_request` run, `ready_for_review` included, and one new commit without the token starts the check.
+A draft burns 0 cloud minutes; a multi-push PR costs one check, at merge time. Marking the PR ready for review (`ready_for_review`) is what triggers the check without needing commit tags.
 
 ## Split-tier CI
 

@@ -2520,9 +2520,9 @@ fn local_ci_skips_watch_stamps_skip_ci_and_reports_local_status() {
     let id = run_id(&dir);
 
     let subject = last_subject(&fx);
-    assert!(subject.ends_with(" [skip ci]"), "{subject}");
+    assert!(!subject.contains("[skip ci]"), "{subject}");
     assert_eq!(
-        count_subject(&fx, "docs(001): ship PRD-001 [skip ci]"),
+        count_subject(&fx, "docs(001): ship PRD-001"),
         1,
         "{:?}",
         subjects(&fx)
@@ -2544,7 +2544,7 @@ fn local_ci_skips_watch_stamps_skip_ci_and_reports_local_status() {
     }
     assert!(
         log.contains(&format!(
-            "ci: local mode — remote CI skipped at {}",
+            "ci: local mode — remote CI watch skipped at {}; local gates passed on this branch",
             short(&head(&fx))
         )),
         "{log}"
@@ -2576,8 +2576,10 @@ fn a_detached_driver_keeps_the_runs_local_ci_mode_over_an_unset_config() {
     let dir = only_run_dir(&fx);
     wait_phase(&fx, &dir, "finished", 90);
 
+    let subject = last_subject(&fx);
+    assert!(!subject.contains("[skip ci]"), "{subject}");
     assert_eq!(
-        count_subject(&fx, "docs(001): ship PRD-001 [skip ci]"),
+        count_subject(&fx, "docs(001): ship PRD-001"),
         1,
         "{:?}",
         subjects(&fx)

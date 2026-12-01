@@ -649,16 +649,33 @@ pub fn violated_paths_from_body(body: &str) -> Vec<String> {
     out
 }
 
+pub fn is_allow_answer(text: &str) -> bool {
+    let trimmed = text.trim();
+    for prefix in ["approved", "allow"] {
+        if let Some(head) = trimmed.get(..prefix.len())
+            && head.eq_ignore_ascii_case(prefix)
+        {
+            return match trimmed[prefix.len()..].chars().next() {
+                None => true,
+                Some(c) => {
+                    c.is_whitespace()
+                        || matches!(
+                            c,
+                            ':' | '-' | ',' | '.' | ';' | '!' | '(' | '/' | '\u{2014}' | '\u{2013}'
+                        )
+                }
+            };
+        }
+    }
+    false
+}
+
 pub fn sync_allow_answers(run: &mut Run, feature_dir: &Path) -> Result<()> {
     let allowed_ids: HashSet<String> = run
         .events()?
         .iter()
         .filter_map(|e| match &e.kind {
-            EventKind::BlockAnswered { id, text, .. }
-                if text.trim().eq_ignore_ascii_case("allow") =>
-            {
-                Some(id.clone())
-            }
+            EventKind::BlockAnswered { id, text, .. } if is_allow_answer(text) => Some(id.clone()),
             _ => None,
         })
         .collect();
@@ -984,5 +1001,133 @@ mod tests {
         }
         assert!(validate_entry("tests/a.rs").is_ok());
         assert!(validate_entry("tests/b.rs::fn_name").is_ok());
+    }
+
+    #[test]
+    fn is_allow_answer_accepts_allow_or_approved_prefix_and_rejects_negations() {
+        for ok in [
+            "allow",
+            "ALLOW",
+            "allow — reviewed FR-27",
+            "allow—no-space",
+            "allow–en-dash",
+            "allow: helper update",
+            "Approved by the owner: planned in slice 01",
+            "approved.",
+        ] {
+            assert!(is_allow_answer(ok), "expected allow for {ok:?}");
+        }
+        for bad in [
+            "revert",
+            "do not allow",
+            "not approved",
+            "disallow",
+            "allowance",
+            "allowlist",
+            "allowing",
+            "",
+        ] {
+            assert!(!is_allow_answer(bad), "expected reject for {bad:?}");
+        }
+    }
+
+    #[test]
+    fn testguard_regression_corpus_keeps_unlisted_edits_and_non_allow_answers_denied() {
+        let (d, base) = repo_with_base_test();
+        let root = d.path();
+
+        // Unlisted assertion deletion violates.
+        fs::write(
+            root.join("tests/existing_test.rs"),
+            "#[test]\nfn sample_test() {}\n",
+        )
+        .unwrap();
+        git(root, &["add", "tests/existing_test.rs"]);
+        git(root, &["commit", "-q", "-m", "delete assertion"]);
+        let deleted_v = check(root, &base, &[]).unwrap();
+        assert_eq!(deleted_v.len(), 1, "{deleted_v:?}");
+
+        // Unlisted assertion weakening violates.
+        fs::write(
+            root.join("tests/existing_test.rs"),
+            "#[test]\nfn sample_test() {\n    assert!(true);\n}\n",
+        )
+        .unwrap();
+        git(root, &["add", "tests/existing_test.rs"]);
+        git(root, &["commit", "-q", "-m", "weaken assertion"]);
+        let weakened_v = check(root, &base, &[]).unwrap();
+        assert_eq!(weakened_v.len(), 1, "{weakened_v:?}");
+
+        let body = format_block_body(&weakened_v);
+        let title = answers::block_title(&format!("{BLOCK_PREFIX} tests/existing_test.rs"));
+
+        // Non-allow answers leave authorized_tests empty and violations active.
+        for reply in ["revert", "do not allow", "not approved", "allowance"] {
+            let data = tempfile::tempdir().unwrap();
+            let mut run = crate::run::Run::create(data.path(), root, "001", None, 1).unwrap();
+            let feature_dir = data.path().join("feature");
+            fs::create_dir_all(&feature_dir).unwrap();
+            let block_id =
+                answers::add_block(&feature_dir, None, Some("checkpoint"), &title, &body).unwrap();
+            run.emit(EventKind::BlockAnswered {
+                id: block_id.clone(),
+                slice: None,
+                text: reply.into(),
+            })
+            .unwrap();
+            answers::resolve(
+                &feature_dir,
+                &answers::find(&feature_dir, &block_id).unwrap().unwrap(),
+                reply,
+            )
+            .unwrap();
+            sync_allow_answers(&mut run, &feature_dir).unwrap();
+            assert!(
+                run.state().authorized_tests.is_empty(),
+                "reply {reply:?} unexpectedly authorized {:?}",
+                run.state().authorized_tests
+            );
+            assert_eq!(
+                check(root, &base, &run.state().authorized_tests)
+                    .unwrap()
+                    .len(),
+                1,
+                "reply {reply:?} unexpectedly cleared violation"
+            );
+        }
+
+        // Allow / approved with reasons authorize the violated path.
+        for reply in ["allow — reviewed FR-27", "Approved by the owner: planned"] {
+            let data = tempfile::tempdir().unwrap();
+            let mut run = crate::run::Run::create(data.path(), root, "001", None, 1).unwrap();
+            let feature_dir = data.path().join("feature");
+            fs::create_dir_all(&feature_dir).unwrap();
+            let block_id =
+                answers::add_block(&feature_dir, None, Some("checkpoint"), &title, &body).unwrap();
+            run.emit(EventKind::BlockAnswered {
+                id: block_id.clone(),
+                slice: None,
+                text: reply.into(),
+            })
+            .unwrap();
+            answers::resolve(
+                &feature_dir,
+                &answers::find(&feature_dir, &block_id).unwrap().unwrap(),
+                reply,
+            )
+            .unwrap();
+            sync_allow_answers(&mut run, &feature_dir).unwrap();
+            assert_eq!(
+                run.state().authorized_tests,
+                vec!["tests/existing_test.rs".to_string()],
+                "reply {reply:?} did not authorize path"
+            );
+            assert!(
+                check(root, &base, &run.state().authorized_tests)
+                    .unwrap()
+                    .is_empty(),
+                "reply {reply:?} did not clear violation"
+            );
+        }
     }
 }

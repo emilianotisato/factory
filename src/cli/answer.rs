@@ -151,7 +151,7 @@ fn answer_block(
     // The `answer` entry before the flip: the respawned worker's pack quotes it from the log.
     answers::resolve(&feature_dir, &entry, text)?;
     if entry.title.starts_with(crate::testguard::BLOCK_PREFIX)
-        && text.trim().eq_ignore_ascii_case("allow")
+        && crate::testguard::is_allow_answer(text)
         && let Some(run) = &mut run
     {
         crate::testguard::sync_allow_answers(run, &feature_dir)?;
@@ -754,5 +754,42 @@ mod tests {
             slice_status(tempfile::tempdir().unwrap().path(), 1).unwrap(),
             None
         );
+    }
+
+    #[test]
+    fn answer_block_syncs_authorized_tests_on_allow_with_reason_and_ignores_negation() {
+        let run_case = |reply: &str| -> Vec<String> {
+            let tmp = tempfile::tempdir().unwrap();
+            let repo = tmp.path().join("repo");
+            let data = tmp.path().join("data");
+            let feature_dir = repo.join("docs/features/001-sample");
+            fs::create_dir_all(&feature_dir).unwrap();
+            let run = Run::create(&data, &repo, "001", None, 1).unwrap();
+            let body = crate::testguard::format_block_body(&[crate::testguard::Violation {
+                path: "tests/existing_test.rs".into(),
+                test_name: Some("sample_test".into()),
+                deleted: false,
+            }]);
+            let title = answers::block_title(&format!(
+                "{} tests/existing_test.rs",
+                crate::testguard::BLOCK_PREFIX
+            ));
+            let block_id =
+                answers::add_block(&feature_dir, None, Some("checkpoint"), &title, &body).unwrap();
+            let mut out = Vec::new();
+            let code = answer_block(&repo, &data, &block_id, reply, Some("001"), &mut out).unwrap();
+            assert_eq!(code, 0, "{}", String::from_utf8_lossy(&out));
+            Run::open(&data, run.id().as_str())
+                .unwrap()
+                .state()
+                .authorized_tests
+                .clone()
+        };
+
+        assert_eq!(
+            run_case("allow — reviewed"),
+            vec!["tests/existing_test.rs".to_string()]
+        );
+        assert!(run_case("do not allow").is_empty());
     }
 }

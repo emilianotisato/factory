@@ -103,7 +103,7 @@ The gate for this repo is `cargo fmt --check && cargo clippy --all-targets -- -D
 A release is a tag. `.github/workflows/release.yml` (cargo-dist) builds the Linux and macOS binaries and the installer for every `v*` tag.
 
 1. Bump `version` in `Cargo.toml` (and `mods/cockpit/.claude-plugin/plugin.json` to keep cockpit parity) in the PR. A skill edit forces it: the `bundle.lock` gate test goes red and says `FACTORY_BUNDLE_WRITE=1 cargo test`, which rewrites `skills/bundle.lock`. A binary-only change bumps the same way.
-2. Merge to `main` (stripping any `[skip ci]` lines from a squash-merge message).
+2. Merge to `main`.
 3. `scripts/release.sh` on a clean, current `main`. It tags `v<version>`, pushes the tag and prints the workflow URL. It refuses a wrong branch, a dirty tree, a stale lock or a tag that already exists.
 
 Install from the release script (`releases/latest/download/factory-installer.sh`) or `cargo install --path .`, then stay current with `factory upgrade`. Use `factory upgrade --edge` when you want the latest `main` without waiting for a tag. Developers with `[source]` in config keep using `cargo install --path . --locked` for local trees.

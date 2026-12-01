@@ -458,9 +458,8 @@ pub fn ci_mode(loaded: &config::Loaded, flag: Option<CiMode>, pf: &mut Preflight
     let Some(m) = mode else {
         pf.ask.push(format!(
             "{CI_MODE_ASK_PREFIX} — answer `local`, `remote` or `proceed`. \
-             `local` skips the GitHub Actions watch and stamps `[skip ci]` on closeout commits, \
-             relying on your local gate: it saves org Actions minutes but needs local CPU, \
-             and a locked default branch still needs one CI run before merge, from a commit without `[skip ci]`. \
+             `local` skips the GitHub Actions watch and relies on your local gate and draft-silent PR workflows \
+             (`if: github.event.pull_request.draft == false`): it saves org Actions minutes on draft pushes without commit tags, but needs local CPU. \
              `remote` pushes and watches GitHub Actions on every PR with auto-fix rounds: \
              lighter on your machine, but it burns org Actions minutes. \
              `local` and `remote` are saved to config.toml for every repo; \
