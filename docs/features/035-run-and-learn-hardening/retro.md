@@ -42,3 +42,31 @@ Written by `/deliver` in the closeout commit, from the agent's side of the run.
 ## Score
 
 4/5 — Second opinion on a 2k-line diff paid for itself on `GIT_SHIM`; lane shim + targeted-test workaround is still a footgun for unattended polish.
+
+## Numbers
+
+<!-- factory:numbers -->
+| role | workers | own | subagents | weighted | minutes | turns |
+|---|---:|---:|---:|---:|---:|---:|
+| build | 6 | 2893204 | — | 2893204 | 35 | 132 |
+| checkpoint | 1 | 189792 | — | 189792 | 3 | 179 |
+| polish | 1 | 851610 | — | 851610 | 8 | 180 |
+| total | 8 | 3934606 | — | 3934606 | 46 | 491 |
+
+Knobs: build agy:gemini-4-neon-high/high user · fix cursor:composer-2.5 user/default · checkpoint cursor:composer-2.5 user/default · polish cursor:composer-2.5 user/default · budget 30000000 default · lanes 4 · factory 0.21.2-edge.6 · agy 1.5.21 · cursor 2026.12.01-2cce722
+
+Hypothesis: none
+
+quality: gate_red 0 · worker_gate_red 1 · fix_commits 0 · ci_red_rounds 0 · ci_reruns 0 · findings high=2 medium=3 low=3 fixed=8 parked=3 · decisions 2 decide 0 blocks 2
+
+Pack (build): slice 11130 · prd_sections 9492 · log 1303 · outline 6927 · lookup 1115 · contract 3810 · autonomy 10282 · lane_env 200 · inner_loop 191 · block_and_answer 386 · total 44835 · start_context 12202
+
+Compared with:
+
+| run | feature | weighted | slices | per slice | lines changed | per line | comment share | id hits |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| 035-20261201-7dde (this run) | 035 | 3934606 | 3 | 1311535 | 2719 | 1447 | 1.4% | 0 |
+| 034-20261130-42fd | 034 | 2161306 | 2 | 1080653 | 1831 | 1180 | 0.0% | 0 |
+| 033-20261129-571c | 033 | 1008137 | 2 | 504069 | 901 | 1119 | 0.0% | 0 |
+| 032-20261128-063d | 032 | 6243513 | 5 | 1248703 | 5476 | 1140 | 0.1% | 0 |
+<!-- /factory:numbers -->
