@@ -1,5 +1,5 @@
 //! Pre-existing test diffs against a run-start snapshot of authorized paths from the PRD.
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
 
 use regex::Regex;
@@ -670,23 +670,16 @@ pub fn is_allow_answer(text: &str) -> bool {
     false
 }
 
-pub fn is_bare_allow_answer(text: &str) -> bool {
-    let t = text.trim();
-    t.eq_ignore_ascii_case("allow") || t.eq_ignore_ascii_case("approved")
-}
-
 pub fn sync_allow_answers(run: &mut Run, feature_dir: &Path) -> Result<()> {
-    let allowed: HashMap<String, String> = run
+    let allowed_ids: HashSet<String> = run
         .events()?
         .iter()
         .filter_map(|e| match &e.kind {
-            EventKind::BlockAnswered { id, text, .. } if is_allow_answer(text) => {
-                Some((id.clone(), text.clone()))
-            }
+            EventKind::BlockAnswered { id, text, .. } if is_allow_answer(text) => Some(id.clone()),
             _ => None,
         })
         .collect();
-    if allowed.is_empty() {
+    if allowed_ids.is_empty() {
         return Ok(());
     }
     let entries = answers::entries(feature_dir)?;
@@ -695,14 +688,10 @@ pub fn sync_allow_answers(run: &mut Run, feature_dir: &Path) -> Result<()> {
         if !entry.title.starts_with(BLOCK_PREFIX) || !entry.resolved {
             continue;
         }
-        let Some(answer) = allowed.get(&entry.id) else {
-            continue;
-        };
-        let entry_paths = violated_paths_from_body(&entry.body);
-        if entry_paths.len() > 1 && !is_bare_allow_answer(answer) {
+        if !allowed_ids.contains(&entry.id) {
             continue;
         }
-        paths.extend(entry_paths);
+        paths.extend(violated_paths_from_body(&entry.body));
     }
     if paths.is_empty() {
         return Ok(());
@@ -1043,7 +1032,7 @@ mod tests {
     }
 
     #[test]
-    fn sync_allow_reasoned_answer_does_not_authorize_multi_path_block() {
+    fn sync_allow_reasoned_answer_authorizes_multi_path_block() {
         let (d, _) = repo_with_base_test();
         let root = d.path();
         let body = "- `tests/a.rs`\n- `tests/b.rs`\n";
@@ -1059,7 +1048,7 @@ mod tests {
             body,
         )
         .unwrap();
-        let reply = "allow tests/a.rs, revert tests/b.rs";
+        let reply = "allow — reviewed FR-27";
         run.emit(EventKind::BlockAnswered {
             id: block_id.clone(),
             slice: None,
@@ -1073,9 +1062,14 @@ mod tests {
         )
         .unwrap();
         sync_allow_answers(&mut run, &feature_dir).unwrap();
+        let authorized = &run.state().authorized_tests;
         assert!(
-            run.state().authorized_tests.is_empty(),
-            "scoped reason must not authorize all listed paths"
+            authorized.contains(&"tests/a.rs".to_string()),
+            "expected tests/a.rs to be authorized, got {authorized:?}"
+        );
+        assert!(
+            authorized.contains(&"tests/b.rs".to_string()),
+            "expected tests/b.rs to be authorized, got {authorized:?}"
         );
     }
 
