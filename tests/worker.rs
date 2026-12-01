@@ -637,15 +637,42 @@ fn universal_path_shims_block_gh_and_git_push_including_pushurl_while_passing_no
         ));
         let base = fx.path().parent().unwrap().to_path_buf();
         let repo = base.join(format!("shim-{provider}"));
-        let bare = base.join(format!("shim-{provider}-pushurl.git"));
+        let bare = base.join(format!("shim-{provider}-local.git"));
+        let bare_file = base.join(format!("shim-{provider}-file.git"));
+        let lane_wt = base.join(format!("shim-{provider}-lane"));
         fs::create_dir_all(&repo).unwrap();
+        for b in [&bare, &bare_file] {
+            passed(
+                fx.command("git")
+                    .args(["init", "-q", "--bare", "-b", "main"])
+                    .arg(b)
+                    .output()
+                    .unwrap(),
+                "init bare",
+            );
+        }
         passed(
-            fx.command("git")
-                .args(["init", "-q", "--bare", "-b", "main"])
-                .arg(&bare)
-                .output()
-                .unwrap(),
-            "init bare",
+            git_in(
+                &fx,
+                fx.path(),
+                &[],
+                &[
+                    "worktree",
+                    "add",
+                    "-q",
+                    "-b",
+                    "shim-lane",
+                    lane_wt.to_str().unwrap(),
+                ],
+            ),
+            "add lane worktree",
+        );
+        let run_origin = PathBuf::from(
+            passed(
+                git_in(&fx, fx.path(), &[], &["remote", "get-url", "origin"]),
+                "run origin",
+            )
+            .trim(),
         );
         let worker = |env: &[(String, String)], cwd: &Path, prog: &str, args: &[&str]| {
             fx.command(prog)
@@ -697,71 +724,315 @@ fn universal_path_shims_block_gh_and_git_push_including_pushurl_while_passing_no
             "an exit code passes through"
         );
 
+        let rev_of = |dir: &Path, rev: &str, what: &str| {
+            passed(
+                fx.command("git")
+                    .args(["--git-dir", dir.to_str().unwrap(), "rev-parse", rev])
+                    .output()
+                    .unwrap(),
+                what,
+            )
+            .trim()
+            .to_string()
+        };
+        let bare_s = bare.to_str().unwrap();
+        let bare_file_url = format!("file://{}", bare_file.display());
+        let first_head = rev_of(&repo.join(".git"), "HEAD", "first head");
+
+        // Allowed: local pushes into temporary bare repos outside the run's repo and shared git dir.
+        passed(
+            w("git", &["remote", "add", "origin", bare_s]),
+            "local origin",
+        );
+        passed(w("git", &["push", "origin", "main"]), "push origin main");
+        assert_eq!(
+            rev_of(&bare, "refs/heads/main", "bare main after push"),
+            first_head,
+            "{provider}: bare ref updated"
+        );
+
+        passed(w("git", &["add", "a.txt"]), "add second");
         passed(
             w(
                 "git",
-                &["remote", "add", "origin", "https://example.invalid/x.git"],
+                &[
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@t",
+                    "commit",
+                    "-q",
+                    "-m",
+                    "second",
+                ],
             ),
-            "remote add",
+            "commit second",
         );
+        let second_head = rev_of(&repo.join(".git"), "HEAD", "second head");
+        assert_ne!(first_head, second_head);
+        passed(
+            worker(
+                &env,
+                &base,
+                "git",
+                &["-C", repo.to_str().unwrap(), "push", "origin", "main"],
+            ),
+            "-C seed push origin main",
+        );
+        assert_eq!(
+            rev_of(&bare, "refs/heads/main", "bare main after -C push"),
+            second_head,
+            "{provider}: bare ref updated via -C"
+        );
+        passed(
+            w("git", &["push", &bare_file_url, "main"]),
+            "push file:// bare",
+        );
+        assert_eq!(
+            rev_of(&bare_file, "refs/heads/main", "file bare main"),
+            second_head,
+            "{provider}: file:// bare ref updated"
+        );
+
+        // Refused: network URLs and network pushurl.
+        refused(
+            &w("git", &["push", "https://example.invalid/x.git", "main"]),
+            "https push",
+        );
+        refused(
+            &w("git", &["push", "ssh://git@example.invalid/x.git", "main"]),
+            "ssh push",
+        );
+        refused(
+            &w("git", &["push", "git@example.invalid:o/r.git", "main"]),
+            "scp push",
+        );
+        passed(w("git", &["remote", "add", "netpush", bare_s]), "netpush");
         passed(
             w(
                 "git",
-                &["config", "remote.origin.pushurl", bare.to_str().unwrap()],
+                &[
+                    "config",
+                    "remote.netpush.pushurl",
+                    "ssh://git@example.invalid/x.git",
+                ],
             ),
-            "pushurl",
+            "netpush pushurl",
         );
-        let to = ["origin", "HEAD:refs/heads/main"];
-        refused(&w("git", &["push"]), "bare push");
-        refused(&w("git", &[&["push"][..], &to].concat()), "pushurl push");
+        refused(&w("git", &["push", "netpush", "main"]), "network pushurl");
+        refused(
+            &w("git", &["--no-pager", "--git-dir=.git", "push", "netpush"]),
+            "options then network push",
+        );
+        refused(
+            &w("git", &["--git-dir", ".git", "push", "netpush"]),
+            "--git-dir <dir> network push",
+        );
+        refused(
+            &w("git", &["--attr-source", "HEAD", "push", "netpush"]),
+            "--attr-source <tree> network push",
+        );
+
+        // Refused: inline config overrides (-c / --config-env).
         refused(
             &w(
                 "git",
                 &[
-                    &["-c", "url.https://example.invalid/.pushInsteadOf=x", "push"][..],
-                    &to,
-                ]
-                .concat(),
+                    "-c",
+                    "url.git@github.com:o/r.insteadOf=/tmp/x",
+                    "push",
+                    "/tmp/x",
+                ],
             ),
-            "-c push",
+            "-c insteadOf /tmp/x push",
         );
         refused(
-            &worker(
-                &env,
-                &base,
+            &w(
                 "git",
-                &[&["-C", repo.to_str().unwrap(), "push"][..], &to].concat(),
+                &[
+                    "-c",
+                    &format!("url.git@github.com:o/r.insteadOf={bare_s}"),
+                    "push",
+                    bare_s,
+                    "main",
+                ],
             ),
-            "-C push",
+            "-c insteadOf bare push",
         );
         refused(
-            &w("git", &["--no-pager", "--git-dir=.git", "push", "origin"]),
-            "options then push",
+            &w(
+                "git",
+                &[
+                    "-c",
+                    "url.https://example.invalid/.pushInsteadOf=x",
+                    "push",
+                    "origin",
+                    "HEAD:refs/heads/main",
+                ],
+            ),
+            "-c pushInsteadOf push",
         );
         refused(
-            &w("git", &["--git-dir", ".git", "push", "origin"]),
-            "--git-dir <dir> push",
+            &w("git", &["--config-env=k=V", "push", "origin", "main"]),
+            "--config-env push",
+        );
+
+        // Refused: repo-configured insteadOf rewriting a raw path argument.
+        passed(
+            w(
+                "git",
+                &["config", "url.https://example.invalid/.insteadOf", bare_s],
+            ),
+            "set repo insteadOf",
+        );
+        refused(&w("git", &["push", bare_s, "main"]), "repo insteadOf raw");
+        passed(
+            w(
+                "git",
+                &[
+                    "config",
+                    "--unset",
+                    "url.https://example.invalid/.insteadOf",
+                ],
+            ),
+            "unset repo insteadOf",
+        );
+
+        // Refused: remote.pushDefault pointing to a network remote overrides branch.main.remote.
+        passed(
+            w(
+                "git",
+                &["remote", "add", "net", "https://example.invalid/x.git"],
+            ),
+            "net remote",
+        );
+        passed(
+            w("git", &["config", "branch.main.remote", "origin"]),
+            "branch.main.remote",
+        );
+        passed(
+            w("git", &["config", "remote.pushDefault", "net"]),
+            "remote.pushDefault",
+        );
+        refused(&w("git", &["push"]), "remote.pushDefault network");
+        passed(
+            w("git", &["config", "--unset", "remote.pushDefault"]),
+            "unset remote.pushDefault",
+        );
+
+        // Refused: run's own repo, .git dir, lane worktree, and own local origin bare repo.
+        let run_repo_s = fx.path().to_str().unwrap();
+        let run_repo_file = format!("file://{run_repo_s}");
+        let run_git_s = fx.path().join(".git").to_str().unwrap().to_string();
+        let run_origin_s = run_origin.to_str().unwrap();
+        let run_origin_file = format!("file://{run_origin_s}");
+        passed(
+            w(
+                "git",
+                &["remote", "add", "ownrepo", "https://example.invalid/x.git"],
+            ),
+            "ownrepo remote",
+        );
+        passed(
+            w("git", &["config", "remote.ownrepo.pushurl", run_repo_s]),
+            "ownrepo pushurl",
+        );
+        passed(
+            w(
+                "git",
+                &[
+                    "remote",
+                    "add",
+                    "ownorigin",
+                    "https://example.invalid/x.git",
+                ],
+            ),
+            "ownorigin remote",
+        );
+        passed(
+            w("git", &["config", "remote.ownorigin.pushurl", run_origin_s]),
+            "ownorigin pushurl",
+        );
+
+        refused(
+            &w("git", &["push", run_repo_s, "HEAD:refs/heads/leaked"]),
+            "run repo direct",
         );
         refused(
-            &w("git", &["--attr-source", "HEAD", "push", "origin"]),
-            "--attr-source <tree> push",
+            &w("git", &["push", &run_repo_file, "HEAD:refs/heads/leaked"]),
+            "run repo file://",
         );
         refused(
-            &w("git", &["send-pack", bare.to_str().unwrap(), "HEAD"]),
+            &w("git", &["push", "ownrepo", "HEAD:refs/heads/leaked"]),
+            "run repo pushurl",
+        );
+        refused(
+            &w("git", &["push", &run_git_s, "HEAD:refs/heads/leaked"]),
+            "run .git dir",
+        );
+        refused(
+            &worker(&env, &lane_wt, "git", &["push", ".", "HEAD:refs/heads/x"]),
+            "lane worktree dot push",
+        );
+        assert_eq!(
+            passed(
+                git_in(&fx, fx.path(), &[], &["for-each-ref", "refs/heads/x"],),
+                "lane ref absent",
+            ),
+            "",
+            "{provider}: lane push did not touch run repo"
+        );
+        refused(
+            &w("git", &["push", run_origin_s, "HEAD:refs/heads/leaked"]),
+            "run origin direct",
+        );
+        refused(
+            &w("git", &["push", &run_origin_file, "HEAD:refs/heads/leaked"]),
+            "run origin file://",
+        );
+        refused(
+            &w("git", &["push", "ownorigin", "HEAD:refs/heads/leaked"]),
+            "run origin pushurl",
+        );
+
+        // Refused: non-existent local path and send-pack.
+        refused(
+            &w(
+                "git",
+                &[
+                    "push",
+                    base.join("does-not-exist.git").to_str().unwrap(),
+                    "main",
+                ],
+            ),
+            "non-existent local path",
+        );
+        refused(
+            &w("git", &["send-pack", bare_s, "HEAD:refs/heads/main"]),
             "send-pack",
         );
-        let refs = |what: &str| {
+
+        let origin_refs = |what: &str| {
             passed(
                 fx.command("git")
-                    .args(["--git-dir", bare.to_str().unwrap(), "for-each-ref"])
+                    .args([
+                        "--git-dir",
+                        run_origin_s,
+                        "for-each-ref",
+                        "refs/heads/leaked",
+                    ])
                     .output()
                     .unwrap(),
                 what,
             )
         };
-        assert_eq!(refs("refs"), "", "{provider}: nothing reached the pushurl");
+        assert_eq!(
+            origin_refs("leaked ref before"),
+            "",
+            "{provider}: nothing reached the run's origin"
+        );
 
-        // The hole the shim closes: push_off_env never rewrites an explicit local pushurl.
+        // The hole the shim closes: push_off_env never rewrites an explicit local pushurl to the run's origin.
         let unshimmed: Vec<(String, String)> = env
             .iter()
             .map(|(k, v)| match k.as_str() {
@@ -774,11 +1045,11 @@ fn universal_path_shims_block_gh_and_git_push_including_pushurl_while_passing_no
                 &unshimmed,
                 &repo,
                 "git",
-                &[&["push", "-q"][..], &to].concat(),
+                &["push", "-q", "ownorigin", "HEAD:refs/heads/leaked"],
             ),
             "push without the shim",
         );
-        assert_ne!(refs("refs after"), "");
+        assert_ne!(origin_refs("leaked ref after"), "");
     }
 }
 

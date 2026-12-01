@@ -91,7 +91,14 @@ pub fn push_off_env(inherited: Option<&str>) -> Vec<(String, String)> {
 }
 
 fn git_config_values(repo: &Path, pattern: &str) -> Vec<String> {
-    let out = Command::new("git")
+    git_config_values_with(Path::new("git"), repo, pattern)
+}
+
+fn git_config_values_with(git: &Path, repo: &Path, pattern: &str) -> Vec<String> {
+    let out = Command::new(git)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_COMMON_DIR")
         .current_dir(repo)
         .args(["config", "--get-regexp", pattern])
         .output();
@@ -156,7 +163,7 @@ pub fn gh_config_dir(run_dir: &Path) -> PathBuf {
     run_dir.join("gh-config")
 }
 
-/// First on every worker's `PATH`: a `gh` that always refuses and a `git` that refuses to push.
+/// First on every worker's `PATH`: a `gh` that always refuses and a `git` that only allows local pushes outside the run's repo.
 pub fn shims_dir(run_dir: &Path) -> PathBuf {
     run_dir.join("bin")
 }
@@ -176,32 +183,354 @@ const GIT_VALUE_OPTS: [&str; 9] = [
 
 const GIT_SHIM: &str = r#"#!/bin/sh
 real=@REAL@
-skip=0
+forbidden=@FORBIDDEN@
+deny() {
+  printf '%s\n' @HINT@ >&2
+  exit 126
+}
+want=
 last=0
 sub=
+has_inline_cfg=0
+eff_cwd=${PWD:-.}
+git_dir=
+work_tree=
+is_bare=0
+in_push=0
+push_want=
+push_end_opts=0
+pos_remote=
+has_repo_opt=0
+repo_opt=
 for a in "$@"; do
-  if [ "$skip" = 1 ]; then skip=0; continue; fi
-  if [ "$last" = 1 ]; then sub=$a; break; fi
+  if [ "$in_push" = 1 ]; then
+    if [ -n "$push_want" ]; then
+      if [ "$push_want" = repo ]; then
+        has_repo_opt=1
+        repo_opt=$a
+      fi
+      push_want=
+      continue
+    fi
+    if [ "$push_end_opts" = 1 ]; then
+      if [ -z "$pos_remote" ]; then
+        pos_remote=$a
+      fi
+      continue
+    fi
+    case "$a" in
+      --) push_end_opts=1 ;;
+      --repo) push_want=repo ;;
+      --repo=*) has_repo_opt=1; repo_opt=${a#--repo=} ;;
+      --receive-pack|--exec|-o|--push-option|--recurse-submodules) push_want=skip ;;
+      --*) ;;
+      -*o?*) ;;
+      -*o) push_want=skip ;;
+      -*) ;;
+      *)
+        if [ -z "$pos_remote" ]; then
+          pos_remote=$a
+        fi
+        ;;
+    esac
+    continue
+  fi
+  if [ -n "$want" ]; then
+    case "$want" in
+      C)
+        case "$a" in
+          '') ;;
+          /*) eff_cwd=$a ;;
+          *) eff_cwd="$eff_cwd/$a" ;;
+        esac
+        ;;
+      git-dir) git_dir=$a ;;
+      work-tree) work_tree=$a ;;
+    esac
+    want=
+    continue
+  fi
+  if [ "$last" = 1 ]; then
+    sub=$a
+    if [ "$sub" = push ]; then
+      in_push=1
+    else
+      break
+    fi
+    continue
+  fi
   case "$a" in
-    @VALUE@) skip=1 ;;
+    -C) want=C ;;
+    -c|--config-env) has_inline_cfg=1; want=skip ;;
+    -c*|--config-env=*) has_inline_cfg=1 ;;
+    --git-dir) want=git-dir ;;
+    --git-dir=*) git_dir=${a#--git-dir=} ;;
+    --work-tree) want=work-tree ;;
+    --work-tree=*) work_tree=${a#--work-tree=} ;;
+    --bare) is_bare=1 ;;
+    @VALUE@) want=skip ;;
     -*=*) ;;
     --) last=1 ;;
     -*) ;;
-    *) sub=$a; break ;;
+    *)
+      sub=$a
+      if [ "$sub" = push ]; then
+        in_push=1
+      else
+        break
+      fi
+      ;;
   esac
 done
 case "$sub" in
-  push|send-pack)
-    printf '%s\n' @HINT@ >&2
-    exit 126
-    ;;
+  send-pack) deny ;;
+  push) ;;
+  *) exec "$real" "$@" ;;
 esac
+[ "$has_inline_cfg" = 0 ] || deny
+[ -z "$push_want" ] || deny
+[ -d "$eff_cwd" ] || deny
+run_git() {
+  (
+    CDPATH= cd -- "$eff_cwd" 2>/dev/null || exit 1
+    if [ -n "$git_dir" ]; then
+      GIT_DIR=$git_dir
+      export GIT_DIR
+    fi
+    if [ -n "$work_tree" ]; then
+      GIT_WORK_TREE=$work_tree
+      export GIT_WORK_TREE
+    fi
+    if [ "$is_bare" = 1 ] && [ -z "$git_dir" ]; then
+      GIT_DIR=.
+      export GIT_DIR
+    fi
+    exec "$real" "$@"
+  )
+}
+is_forbidden() {
+  _t=$1
+  printf '%s\n' "$forbidden" | (
+    while IFS= read -r _f; do
+      [ -z "$_f" ] && continue
+      [ "$_f" = "/" ] && exit 0
+      case "$_t" in
+        "$_f"|"$_f"/*) exit 0 ;;
+      esac
+    done
+    exit 1
+  )
+}
+check_url() {
+  _u=$1
+  case "$_u" in
+    '') return 1 ;;
+    file://localhost/*) _path=${_u#file://localhost} ;;
+    file:///*) _path=${_u#file://} ;;
+    *://*) return 1 ;;
+    /*|./*|../*|.|..) _path=$_u ;;
+    *)
+      _head=${_u%%/*}
+      case "$_head" in
+        *:*) return 1 ;;
+      esac
+      _path=$_u
+      ;;
+  esac
+  case "$_path" in
+    /*) _cand=$_path ;;
+    *) _cand="$eff_cwd/$_path" ;;
+  esac
+  _resolved=$(CDPATH= cd -P -- "$_cand" 2>/dev/null && pwd -P) || return 1
+  [ -n "$_resolved" ] || return 1
+  if is_forbidden "$_resolved"; then
+    return 1
+  fi
+  _dc=$(unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR; exec "$real" -C "$_resolved" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)
+  [ -n "$_dc" ] || return 1
+  _dcr=$(CDPATH= cd -P -- "$_dc" 2>/dev/null && pwd -P) || return 1
+  if is_forbidden "$_dcr"; then
+    return 1
+  fi
+  return 0
+}
+check_target() {
+  _rem=$1
+  [ -n "$_rem" ] || return 1
+  _grp=$(run_git config --get "remotes.$_rem" 2>/dev/null)
+  [ -z "$_grp" ] || return 1
+  _urls=$(run_git remote get-url --push --all "$_rem" 2>/dev/null)
+  if [ -z "$_urls" ]; then
+    _cfg=$(run_git config --get-regexp '^url\..*\.(push)?insteadOf$' 2>/dev/null)
+    _rc=$?
+    [ "$_rc" -le 1 ] || return 1
+    if [ -n "$_cfg" ]; then
+      printf '%s\n' "$_cfg" | (
+        while IFS= read -r _line; do
+          [ -z "$_line" ] && continue
+          case "$_line" in
+            'url.factory-no-push://.'*) continue ;;
+          esac
+          case "$_line" in
+            *.insteadof\ *) _prefix=${_line#*.insteadof } ;;
+            *.pushinsteadof\ *) _prefix=${_line#*.pushinsteadof } ;;
+            *) continue ;;
+          esac
+          [ -z "$_prefix" ] && continue
+          case "$_rem" in
+            "$_prefix"*) exit 1 ;;
+          esac
+        done
+        exit 0
+      ) || return 1
+    fi
+    _urls=$_rem
+  fi
+  printf '%s\n' "$_urls" | (
+    _seen=0
+    while IFS= read -r _u; do
+      [ -z "$_u" ] && continue
+      _seen=1
+      check_url "$_u" || exit 1
+    done
+    [ "$_seen" = 1 ] || exit 1
+    exit 0
+  )
+}
+if [ "$has_repo_opt" = 1 ] && [ -z "$repo_opt" ]; then
+  deny
+fi
+if [ -n "$pos_remote" ]; then
+  check_target "$pos_remote" || deny
+  if [ -n "$repo_opt" ]; then
+    check_target "$repo_opt" || deny
+  fi
+elif [ -n "$repo_opt" ]; then
+  check_target "$repo_opt" || deny
+else
+  remote=
+  cur=$(run_git symbolic-ref --quiet --short HEAD 2>/dev/null)
+  if [ -n "$cur" ]; then
+    remote=$(run_git config --get "branch.$cur.pushRemote" 2>/dev/null)
+  fi
+  if [ -z "$remote" ]; then
+    remote=$(run_git config --get remote.pushDefault 2>/dev/null)
+  fi
+  if [ -z "$remote" ] && [ -n "$cur" ]; then
+    remote=$(run_git config --get "branch.$cur.remote" 2>/dev/null)
+  fi
+  if [ -z "$remote" ]; then
+    remote=origin
+  fi
+  check_target "$remote" || deny
+fi
 exec "$real" "$@"
 "#;
 
-/// Holds for every agent CLI, and refuses a typed push to a remote with an explicit `pushurl`, which `push_off_env`
-/// cannot rewrite.
-pub fn ensure_shims(run_dir: &Path) -> Result<PathBuf> {
+fn local_remote_path(url: &str) -> Option<&str> {
+    if url.is_empty() {
+        return None;
+    }
+    if url.starts_with("file://localhost/") {
+        return Some(&url["file://localhost".len()..]);
+    }
+    if url.starts_with("file:///") {
+        return Some(&url["file://".len()..]);
+    }
+    if url.contains("://") {
+        return None;
+    }
+    if !url.starts_with('/')
+        && !url.starts_with("./")
+        && !url.starts_with("../")
+        && url != "."
+        && url != ".."
+        && url.split('/').next().is_some_and(|head| head.contains(':'))
+    {
+        return None;
+    }
+    Some(url)
+}
+
+fn normalize_path(path: &Path) -> String {
+    let s = path.to_string_lossy();
+    let trimmed = s.trim_end_matches('/');
+    if trimmed.is_empty() && s.starts_with('/') {
+        "/".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn forbidden_push_paths(git: &Path, repo: &Path) -> Vec<String> {
+    let mut set = std::collections::BTreeSet::new();
+    let mut insert = |p: &Path| {
+        let s = normalize_path(p);
+        if !s.is_empty() {
+            set.insert(s);
+        }
+    };
+
+    let repo_canon = fs::canonicalize(repo)
+        .or_else(|_| std::path::absolute(repo))
+        .unwrap_or_else(|_| repo.to_path_buf());
+    insert(&repo_canon);
+
+    if let Some(out) = Command::new(git)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_COMMON_DIR")
+        .arg("-C")
+        .arg(repo)
+        .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+    {
+        let raw = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if !raw.is_empty() {
+            let p = PathBuf::from(&raw);
+            let canon = fs::canonicalize(&p).unwrap_or(p);
+            insert(&canon);
+        }
+    }
+
+    for url in git_config_values_with(git, repo, r"^remote\..*\.(url|pushurl)$") {
+        let Some(local) = local_remote_path(&url) else {
+            continue;
+        };
+        let p = Path::new(local);
+        let full = if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            repo.join(p)
+        };
+        if let Ok(canon) = fs::canonicalize(&full) {
+            insert(&canon);
+        } else {
+            let with_git = PathBuf::from(format!("{}.git", full.display()));
+            if let Ok(canon) = fs::canonicalize(&with_git) {
+                insert(&canon);
+            }
+        }
+    }
+
+    set.into_iter().collect()
+}
+
+fn render_git_shim(git: &Path, forbidden: &[String]) -> String {
+    let hint = paths::shell_word(NEVER_HINT);
+    let forbidden = forbidden.join("\n");
+    GIT_SHIM
+        .replace("@VALUE@", &GIT_VALUE_OPTS.join("|"))
+        .replace("@HINT@", &hint)
+        .replace("@REAL@", &paths::shell_word(&git.to_string_lossy()))
+        .replace("@FORBIDDEN@", &paths::shell_word(&forbidden))
+}
+
+/// Holds for every agent CLI: refuses `gh`, `git send-pack`, inline-config pushes, and pushes targeting the network
+/// or the run's own repo, shared git dir, or remotes.
+pub fn ensure_shims(run_dir: &Path, repo: &Path) -> Result<PathBuf> {
     let bin = shims_dir(run_dir);
     paths::private_dir_all(&bin).map_err(io(format!("mkdir {}", bin.display())))?;
     let outer = std::env::var_os("PATH").unwrap_or_default();
@@ -214,10 +543,8 @@ pub fn ensure_shims(run_dir: &Path) -> Result<PathBuf> {
         &bin.join("gh"),
         &format!("#!/bin/sh\nprintf '%s\\n' {hint} >&2\nexit 126\n"),
     )?;
-    let git_shim = GIT_SHIM
-        .replace("@VALUE@", &GIT_VALUE_OPTS.join("|"))
-        .replace("@HINT@", &hint)
-        .replace("@REAL@", &paths::shell_word(&git.to_string_lossy()));
+    let forbidden = forbidden_push_paths(&git, repo);
+    let git_shim = render_git_shim(&git, &forbidden);
     write_script(&bin.join("git"), &git_shim)?;
     Ok(bin)
 }
@@ -516,14 +843,14 @@ impl Worker {
         paths::private_dir_all(&wdir).map_err(io(format!("mkdir {}", wdir.display())))?;
         let gh_config = gh_config_dir(&run_dir);
         paths::private_dir_all(&gh_config).map_err(io(format!("mkdir {}", gh_config.display())))?;
-        let shims = ensure_shims(&run_dir)?;
+        let repo = run.state().repo.clone();
+        let shims = ensure_shims(&run_dir, &repo)?;
         let stream_path = stream_path(&run_dir, &session_id);
         let stderr_path = wdir.join(format!("{session_id}.stderr"));
         let stream_file = private_file(&stream_path)?;
         let stderr_file = private_file(&stderr_path)?;
         let pack_path = std::path::absolute(&pack.path)
             .map_err(io(format!("resolve {}", pack.path.display())))?;
-        let repo = run.state().repo.clone();
         // Canonical: the hook keys its guards to `FACTORY_REPO`, the transcript slug to the cwd the worker sees.
         let cwd = std::fs::canonicalize(cwd).map_err(io(format!("resolve {}", cwd.display())))?;
         let bin = provider::resolve_binary(cfg.provider)
@@ -989,5 +1316,550 @@ mod tests {
         ]) {
             assert!(!scrubbed(kept), "{kept}");
         }
+    }
+
+    #[test]
+    fn local_remote_path_distinguishes_local_and_network_urls() {
+        assert_eq!(local_remote_path("/tmp/bare.git"), Some("/tmp/bare.git"));
+        assert_eq!(local_remote_path("./bare.git"), Some("./bare.git"));
+        assert_eq!(local_remote_path("../bare.git"), Some("../bare.git"));
+        assert_eq!(local_remote_path("."), Some("."));
+        assert_eq!(local_remote_path(".."), Some(".."));
+        assert_eq!(
+            local_remote_path("file:///tmp/bare.git"),
+            Some("/tmp/bare.git")
+        );
+        assert_eq!(
+            local_remote_path("file://localhost/tmp/bare.git"),
+            Some("/tmp/bare.git")
+        );
+        assert_eq!(
+            local_remote_path("/tmp/a:b/bare.git"),
+            Some("/tmp/a:b/bare.git")
+        );
+        assert_eq!(local_remote_path("./a:b"), Some("./a:b"));
+        assert_eq!(local_remote_path("dir/a:b"), Some("dir/a:b"));
+
+        for net in [
+            "",
+            "https://example.invalid/x.git",
+            "http://example.invalid/x.git",
+            "ssh://git@example.invalid/x.git",
+            "git://example.invalid/x.git",
+            "file://otherhost/tmp/bare.git",
+            "factory-no-push://example.invalid/x.git",
+            "git@example.invalid:o/r.git",
+            "host:repo.git",
+        ] {
+            assert_eq!(local_remote_path(net), None, "{net}");
+        }
+    }
+
+    #[test]
+    fn forbidden_push_paths_includes_repo_common_dir_and_local_remotes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path();
+        let run_origin = base.join("run-origin.git");
+        let push_bare = base.join("run-push.git");
+        let run_repo = base.join("run-repo");
+        let lane_wt = base.join("lane-wt");
+
+        let git_ok = |cwd: &Path, args: &[&str]| {
+            let out = Command::new("git")
+                .env_remove("GIT_DIR")
+                .env_remove("GIT_WORK_TREE")
+                .env_remove("GIT_COMMON_DIR")
+                .current_dir(cwd)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{args:?}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+
+        git_ok(
+            base,
+            &["init", "-q", "--bare", "-b", "main", "run-origin.git"],
+        );
+        git_ok(
+            base,
+            &["init", "-q", "--bare", "-b", "main", "run-push.git"],
+        );
+        fs::create_dir_all(&run_repo).unwrap();
+        git_ok(&run_repo, &["init", "-q", "-b", "main"]);
+        git_ok(
+            &run_repo,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "init",
+            ],
+        );
+        git_ok(
+            &run_repo,
+            &["remote", "add", "origin", run_origin.to_str().unwrap()],
+        );
+        git_ok(
+            &run_repo,
+            &[
+                "remote",
+                "set-url",
+                "--push",
+                "origin",
+                &format!("file://{}", push_bare.display()),
+            ],
+        );
+        git_ok(
+            &run_repo,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "lane",
+                lane_wt.to_str().unwrap(),
+            ],
+        );
+
+        let paths = forbidden_push_paths(Path::new("git"), &lane_wt);
+        let canon = |p: &Path| normalize_path(&fs::canonicalize(p).unwrap());
+        assert!(paths.contains(&canon(&lane_wt)), "{paths:?}");
+        assert!(paths.contains(&canon(&run_repo.join(".git"))), "{paths:?}");
+        assert!(paths.contains(&canon(&run_origin)), "{paths:?}");
+        assert!(paths.contains(&canon(&push_bare)), "{paths:?}");
+    }
+
+    #[test]
+    fn git_shim_allows_external_local_pushes_and_blocks_regression_corpus() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path();
+        let run_origin = base.join("run-origin.git");
+        let run_repo = base.join("run-repo");
+        let lane_wt = base.join("lane-wt");
+        let temp_bare = base.join("temp-bare.git");
+        let seed = base.join("seed");
+        let not_a_repo = base.join("not-a-repo");
+        let run_repo_link = base.join("run-repo-link");
+
+        let git_ok = |cwd: &Path, args: &[&str]| {
+            let out = Command::new("git")
+                .env_remove("GIT_DIR")
+                .env_remove("GIT_WORK_TREE")
+                .env_remove("GIT_COMMON_DIR")
+                .current_dir(cwd)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{args:?}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+
+        git_ok(
+            base,
+            &["init", "-q", "--bare", "-b", "main", "run-origin.git"],
+        );
+        git_ok(
+            base,
+            &["init", "-q", "--bare", "-b", "main", "temp-bare.git"],
+        );
+        fs::create_dir_all(&run_repo).unwrap();
+        fs::create_dir_all(&seed).unwrap();
+        fs::create_dir_all(&not_a_repo).unwrap();
+        std::os::unix::fs::symlink(&run_repo, &run_repo_link).unwrap();
+
+        for repo in [&run_repo, &seed] {
+            git_ok(repo, &["init", "-q", "-b", "main"]);
+            git_ok(
+                repo,
+                &[
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@t",
+                    "commit",
+                    "-q",
+                    "--allow-empty",
+                    "-m",
+                    "init",
+                ],
+            );
+        }
+        git_ok(
+            &run_repo,
+            &["remote", "add", "origin", run_origin.to_str().unwrap()],
+        );
+        git_ok(
+            &run_repo,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "lane",
+                lane_wt.to_str().unwrap(),
+            ],
+        );
+
+        git_ok(
+            &seed,
+            &["remote", "add", "origin", temp_bare.to_str().unwrap()],
+        );
+        git_ok(
+            &seed,
+            &["remote", "add", "net", "https://example.invalid/x.git"],
+        );
+        git_ok(
+            &seed,
+            &["remote", "add", "netpush", temp_bare.to_str().unwrap()],
+        );
+        git_ok(
+            &seed,
+            &[
+                "remote",
+                "set-url",
+                "--push",
+                "netpush",
+                "ssh://git@example.invalid/x.git",
+            ],
+        );
+        git_ok(
+            &seed,
+            &["remote", "add", "mixed", temp_bare.to_str().unwrap()],
+        );
+        git_ok(
+            &seed,
+            &[
+                "remote",
+                "set-url",
+                "--push",
+                "--add",
+                "mixed",
+                temp_bare.to_str().unwrap(),
+            ],
+        );
+        git_ok(
+            &seed,
+            &[
+                "remote",
+                "set-url",
+                "--push",
+                "--add",
+                "mixed",
+                "https://example.invalid/x.git",
+            ],
+        );
+        git_ok(
+            &seed,
+            &[
+                "remote",
+                "add",
+                "ownorigin",
+                "https://example.invalid/x.git",
+            ],
+        );
+        git_ok(
+            &seed,
+            &[
+                "remote",
+                "set-url",
+                "--push",
+                "ownorigin",
+                run_origin.to_str().unwrap(),
+            ],
+        );
+
+        // Mock real_git delegates read-only queries to `git` and records allowed execs without pushing.
+        let mock_git = base.join("mock-git");
+        let push_log = base.join("push.log");
+        write_script(
+            &mock_git,
+            r#"#!/bin/sh
+case "$1" in
+  symbolic-ref|config|remote) exec git "$@" ;;
+  -C)
+    if [ "$3" = rev-parse ]; then
+      exec git "$@"
+    fi
+    ;;
+esac
+printf '%s\n' "$*" > "$MOCK_PUSH_LOG"
+exit 0
+"#,
+        )
+        .unwrap();
+
+        let forbidden = forbidden_push_paths(Path::new("git"), &run_repo);
+        let shim = base.join("git-shim");
+        write_script(&shim, &render_git_shim(&mock_git, &forbidden)).unwrap();
+
+        let push_off = push_off_env_for_repo(&run_repo, None);
+        let run_shim = |cwd: &Path, args: &[&str]| {
+            let _ = fs::remove_file(&push_log);
+            let out = Command::new(&shim)
+                .current_dir(cwd)
+                .env_remove("GIT_DIR")
+                .env_remove("GIT_WORK_TREE")
+                .env_remove("GIT_COMMON_DIR")
+                .env_remove("GIT_CONFIG_COUNT")
+                .envs(push_off.iter().map(|(k, v)| (k, v)))
+                .env("CDPATH", "/:/tmp")
+                .env("MOCK_PUSH_LOG", &push_log)
+                .args(args)
+                .output()
+                .unwrap();
+            (out, push_log.exists())
+        };
+        let assert_allowed = |cwd: &Path, args: &[&str], label: &str| {
+            let (out, reached) = run_shim(cwd, args);
+            assert!(
+                out.status.success(),
+                "{label}: code={:?} stderr={}",
+                out.status.code(),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert!(reached, "{label}: did not reach exec");
+        };
+        let assert_refused = |cwd: &Path, args: &[&str], label: &str| {
+            let (out, reached) = run_shim(cwd, args);
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(126), "{label}: {err}");
+            assert!(err.contains(NEVER_HINT), "{label}: {err}");
+            assert!(!reached, "{label}: unexpectedly reached exec");
+        };
+
+        let temp_bare_s = temp_bare.to_str().unwrap();
+        let temp_bare_file = format!("file://{temp_bare_s}");
+        let temp_bare_localhost = format!("file://localhost{temp_bare_s}");
+        let seed_s = seed.to_str().unwrap();
+        let run_origin_s = run_origin.to_str().unwrap();
+        let run_origin_file = format!("file://{run_origin_s}");
+        let run_repo_s = run_repo.to_str().unwrap();
+        let run_repo_file = format!("file://{run_repo_s}");
+        let run_git_s = run_repo.join(".git").to_str().unwrap().to_string();
+
+        // Allowed local pushes outside the run's repo and shared git dir.
+        assert_allowed(&seed, &["push", "origin", "main"], "origin main");
+        assert_allowed(
+            base,
+            &["-C", seed_s, "push", "origin", "main"],
+            "-C seed origin main",
+        );
+        assert_allowed(
+            &seed,
+            &["push", &temp_bare_file, "main"],
+            "file:// temp bare",
+        );
+        assert_allowed(
+            &seed,
+            &["push", &temp_bare_localhost, "main"],
+            "file://localhost temp bare",
+        );
+        assert_allowed(
+            &seed,
+            &["push", &format!("--repo={temp_bare_s}")],
+            "--repo=temp bare",
+        );
+        assert_allowed(
+            &seed,
+            &[
+                "push",
+                "-u",
+                "-o",
+                "ci.skip",
+                "--recurse-submodules",
+                "check",
+                "origin",
+                "main",
+            ],
+            "flags before origin",
+        );
+        assert_allowed(
+            base,
+            &["-C", seed_s, "push", "../temp-bare.git", "main"],
+            "relative path with -C",
+        );
+
+        // Network URLs and pushurls.
+        assert_refused(
+            &seed,
+            &["push", "https://example.invalid/x.git", "main"],
+            "https url",
+        );
+        assert_refused(
+            &seed,
+            &["push", "ssh://git@example.invalid/x.git", "main"],
+            "ssh url",
+        );
+        assert_refused(
+            &seed,
+            &["push", "git@example.invalid:o/r.git", "main"],
+            "scp url",
+        );
+        assert_refused(
+            &seed,
+            &["push", &format!("file://otherhost{temp_bare_s}"), "main"],
+            "file://otherhost",
+        );
+        assert_refused(&seed, &["push", "netpush", "main"], "network pushurl");
+        assert_refused(&seed, &["push", "mixed", "main"], "mixed pushurls");
+
+        // Inline config overrides.
+        assert_refused(
+            &seed,
+            &[
+                "-c",
+                &format!("url.git@github.com:o/r.insteadOf={temp_bare_s}"),
+                "push",
+                temp_bare_s,
+            ],
+            "-c insteadOf push",
+        );
+        assert_refused(
+            &seed,
+            &[
+                "-c",
+                "url.https://example.invalid/.pushInsteadOf=x",
+                "push",
+                "origin",
+                "main",
+            ],
+            "-c pushInsteadOf push",
+        );
+        assert_refused(
+            &seed,
+            &[
+                "-cadvice.pushUpdateRejected=false",
+                "push",
+                "origin",
+                "main",
+            ],
+            "-c attached push",
+        );
+        assert_refused(
+            &seed,
+            &["--config-env=k=V", "push", "origin", "main"],
+            "--config-env= push",
+        );
+        assert_refused(
+            &seed,
+            &["--config-env", "k=V", "push", "origin", "main"],
+            "--config-env push",
+        );
+
+        // remote.pushDefault overrides branch.<cur>.remote; branch.<cur>.pushRemote overrides both.
+        git_ok(&seed, &["config", "branch.main.remote", "origin"]);
+        assert_allowed(&seed, &["push"], "default branch remote");
+        git_ok(&seed, &["config", "remote.pushDefault", "net"]);
+        assert_refused(&seed, &["push"], "remote.pushDefault network");
+        git_ok(&seed, &["config", "branch.main.pushRemote", "origin"]);
+        assert_allowed(&seed, &["push"], "branch.main.pushRemote overrides default");
+        git_ok(&seed, &["config", "--unset", "branch.main.pushRemote"]);
+        git_ok(&seed, &["config", "--unset", "remote.pushDefault"]);
+
+        // Repo-configured insteadOf / pushInsteadOf on raw path.
+        git_ok(
+            &seed,
+            &[
+                "config",
+                "url.https://example.invalid/.insteadOf",
+                temp_bare_s,
+            ],
+        );
+        assert_refused(&seed, &["push", temp_bare_s, "main"], "repo insteadOf raw");
+        git_ok(
+            &seed,
+            &[
+                "config",
+                "--unset",
+                "url.https://example.invalid/.insteadOf",
+            ],
+        );
+        git_ok(
+            &seed,
+            &[
+                "config",
+                "url.https://example.invalid/.pushInsteadOf",
+                temp_bare_s,
+            ],
+        );
+        assert_refused(
+            &seed,
+            &["push", temp_bare_s, "main"],
+            "repo pushInsteadOf raw",
+        );
+        git_ok(
+            &seed,
+            &[
+                "config",
+                "--unset",
+                "url.https://example.invalid/.pushInsteadOf",
+            ],
+        );
+
+        // Run's own repo, .git dir, symlink, lane worktree, and own local origin bare repo.
+        assert_refused(&seed, &["push", run_repo_s, "main"], "run repo direct");
+        assert_refused(&seed, &["push", &run_repo_file, "main"], "run repo file://");
+        assert_refused(&seed, &["push", &run_git_s, "main"], "run .git dir");
+        assert_refused(
+            &seed,
+            &["push", run_repo_link.to_str().unwrap(), "main"],
+            "run repo symlink",
+        );
+        assert_refused(
+            &lane_wt,
+            &["push", ".", "HEAD:refs/heads/x"],
+            "lane worktree dot push",
+        );
+        assert_refused(&seed, &["push", run_origin_s, "main"], "run origin direct");
+        assert_refused(
+            &seed,
+            &["push", &run_origin_file, "main"],
+            "run origin file://",
+        );
+        assert_refused(&seed, &["push", "ownorigin", "main"], "run origin pushurl");
+
+        // Non-existent path, non-git dir, remote group collision, empty/mixed --repo, send-pack.
+        assert_refused(
+            &seed,
+            &[
+                "push",
+                base.join("does-not-exist").to_str().unwrap(),
+                "main",
+            ],
+            "nonexistent path",
+        );
+        assert_refused(
+            &seed,
+            &["push", not_a_repo.to_str().unwrap(), "main"],
+            "non-git dir",
+        );
+        let group_dir = seed.join("mygrp");
+        fs::create_dir_all(&group_dir).unwrap();
+        git_ok(&group_dir, &["init", "-q", "--bare"]);
+        git_ok(&seed, &["config", "remotes.mygrp", "net"]);
+        assert_refused(&seed, &["push", "mygrp"], "remote group collision");
+        assert_refused(&seed, &["push", "--repo="], "empty --repo=");
+        assert_refused(
+            &seed,
+            &["push", "--repo=https://example.invalid/x.git", temp_bare_s],
+            "bad --repo with safe positional",
+        );
+        assert_refused(
+            &seed,
+            &["send-pack", temp_bare_s, "HEAD:refs/heads/main"],
+            "send-pack",
+        );
     }
 }
