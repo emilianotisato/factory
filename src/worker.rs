@@ -199,6 +199,7 @@ is_bare=0
 in_push=0
 push_want=
 push_end_opts=0
+push_bad=0
 pos_remote=
 has_repo_opt=0
 repo_opt=
@@ -220,10 +221,14 @@ for a in "$@"; do
     fi
     case "$a" in
       --) push_end_opts=1 ;;
+      --receive-pack|--exec|--receive-pack=*|--exec=*) push_bad=1 ;;
       --repo) push_want=repo ;;
       --repo=*) has_repo_opt=1; repo_opt=${a#--repo=} ;;
-      --receive-pack|--exec|-o|--push-option|--recurse-submodules) push_want=skip ;;
-      --*) ;;
+      --recurse-submodules|--recurse-submodules=*|--recurse-submodules-on-demand) push_want=skip ;;
+      -o|--push-option) push_want=skip ;;
+      --all|--delete|--dry-run|--force|--force-if-includes|--no-force-with-lease|--no-thin|--no-verify|--porcelain|--quiet|--set-upstream|--tags|--thin|--verbose|--atomic|--no-atomic|--follow-tags|--no-follow-tags|--ipv4|--ipv6|--no-signed|--signed|--signed=*) ;;
+      --force-with-lease|--force-with-lease=*|--force-with-lease-option|--force-with-lease-option=*) push_want=skip ;;
+      --*) push_bad=1 ;;
       -*o?*) ;;
       -*o) push_want=skip ;;
       -*) ;;
@@ -289,6 +294,7 @@ case "$sub" in
 esac
 [ "$has_inline_cfg" = 0 ] || deny
 [ -z "$push_want" ] || deny
+[ "$push_bad" = 0 ] || deny
 [ -d "$eff_cwd" ] || deny
 run_git() {
   (
@@ -337,16 +343,18 @@ check_url() {
       _path=$_u
       ;;
   esac
+  _top=$(run_git rev-parse --show-toplevel 2>/dev/null)
+  [ -n "$_top" ] || _top=$eff_cwd
   case "$_path" in
     /*) _cand=$_path ;;
-    *) _cand="$eff_cwd/$_path" ;;
+    *) _cand="$_top/$_path" ;;
   esac
   _resolved=$(CDPATH= cd -P -- "$_cand" 2>/dev/null && pwd -P) || return 1
   [ -n "$_resolved" ] || return 1
   if is_forbidden "$_resolved"; then
     return 1
   fi
-  _dc=$(unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR; exec "$real" -C "$_resolved" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)
+  _dc=$(unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR; GIT_CEILING_DIRECTORIES="$_resolved" exec "$real" -C "$_resolved" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)
   [ -n "$_dc" ] || return 1
   _dcr=$(CDPATH= cd -P -- "$_dc" 2>/dev/null && pwd -P) || return 1
   if is_forbidden "$_dcr"; then
@@ -357,6 +365,10 @@ check_url() {
 check_target() {
   _rem=$1
   [ -n "$_rem" ] || return 1
+  _recv=$(run_git config --get "remote.$_rem.receivepack" 2>/dev/null)
+  [ -z "$_recv" ] || return 1
+  _recv=$(run_git config --get "remote.$_rem.receivePack" 2>/dev/null)
+  [ -z "$_recv" ] || return 1
   _grp=$(run_git config --get "remotes.$_rem" 2>/dev/null)
   [ -z "$_grp" ] || return 1
   _urls=$(run_git remote get-url --push --all "$_rem" 2>/dev/null)
@@ -1587,7 +1599,7 @@ mod tests {
             &mock_git,
             r#"#!/bin/sh
 case "$1" in
-  symbolic-ref|config|remote) exec git "$@" ;;
+  symbolic-ref|config|remote|rev-parse) exec git "$@" ;;
   -C)
     if [ "$3" = rev-parse ]; then
       exec git "$@"
@@ -1860,6 +1872,20 @@ exit 0
             &seed,
             &["send-pack", temp_bare_s, "HEAD:refs/heads/main"],
             "send-pack",
+        );
+        assert_refused(
+            &seed,
+            &[
+                "push",
+                "--receive-pack=ssh git@example.invalid",
+                temp_bare_s,
+            ],
+            "receive-pack override",
+        );
+        assert_refused(
+            &seed,
+            &["push", &format!("--rep={run_repo_s}")],
+            "abbreviated --repo",
         );
     }
 }

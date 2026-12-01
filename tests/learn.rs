@@ -1409,7 +1409,9 @@ fn cross_repo_gate_class_scar_carries_evidence_refs() {
         .collect();
     assert!(!refs.is_empty(), "expected non-empty evidence_refs");
     expected_runs.sort();
-    assert_eq!(refs, expected_runs);
+    let mut sorted_refs = refs;
+    sorted_refs.sort();
+    assert_eq!(sorted_refs, expected_runs);
 }
 
 #[test]
@@ -1430,8 +1432,8 @@ fn learn_sync_deduplicates_colliding_retro_steps() {
          ## Cost vs catch\n\n\
          | Step | Cost | Caught | Verdict |\n\
          |---|---|---|---|\n\
-         | Polish — second opinion | 4m | 2 real bugs | tune · prompt too noisy |\n\
-         | Polish — second opinion fallback | 1m | nothing | keep |\n",
+         | Polish — second opinion fallback | 1m | nothing | keep |\n\
+         | Polish — second opinion | 4m | 2 real bugs | tune · prompt too noisy |\n",
     )
     .unwrap();
 

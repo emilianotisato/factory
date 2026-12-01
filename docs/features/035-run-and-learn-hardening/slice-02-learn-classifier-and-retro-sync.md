@@ -90,3 +90,9 @@ Rows **FR-2** and **FR-3** of [`prd.md`](prd.md) §9 QA plan:
 - **FR-3:** run `cargo test --lib learn::sync` and `cargo test --test learn` — verify duplicate normalized retro step rows sync with exit 0, `errors: []`, and store the worst verdict (`cut > tune > keep > other`).
 
 **Acceptance:** after the checkpoint, transcripts for FR-2 and FR-3 are recorded in **Progress**.
+
+**Code-review fixes (2026-12-01).**
+- `deps` classification ignores install-hint tail lines; advisory/CVE patterns still win on context (`src/learn/classify.rs`).
+- Fallback tail scan no longer marks every line `hit`, so tier headers from passing steps do not masquerade as lint failures (`src/learn/classify.rs`).
+- Cross-repo `evidence_refs` cap keeps newest run ids, not lexicographic prefix order (`src/learn/detect.rs`).
+- Retro dedup integration test orders `keep` before `tune` so first-wins regressions fail (`tests/learn.rs`).

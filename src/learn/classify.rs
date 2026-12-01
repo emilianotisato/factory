@@ -20,6 +20,12 @@ static DEPS: LazyLock<Regex> = LazyLock::new(|| {
     )
     .unwrap()
 });
+static DEPS_ADVISORY: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)deps:audit|CVE-\d{4}-|github\.com/advisories/|affected by [1-9]\d* vulnerabilit|Found \d+ security vulnerability",
+    )
+    .unwrap()
+});
 static COMPLEXITY: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)above CRAP|test:crap|handling the crap event").unwrap());
 static BUILD: LazyLock<Regex> = LazyLock::new(|| {
@@ -90,7 +96,7 @@ fn tail_lines(bytes: &[u8], limit: usize) -> Vec<excerpt::Line> {
         .take(limit)
         .map(|l| excerpt::Line {
             text: l.to_string(),
-            hit: true,
+            hit: false,
         })
         .collect();
     tail.reverse();
@@ -107,7 +113,7 @@ fn pick_class(lines: &[excerpt::Line], oom: bool) -> String {
     if excerpt_matches(lines, &ENV) {
         return "env".into();
     }
-    if excerpt_matches(lines, &DEPS) {
+    if deps_match(lines) {
         return "deps".into();
     }
     if excerpt_matches(lines, &COMPLEXITY) {
@@ -135,6 +141,14 @@ fn line_match(lines: &[excerpt::Line], re: &Regex) -> bool {
     lines.iter().any(|l| {
         (l.hit || TIER.is_match(&l.text) || EXIT.is_match(&l.text)) && re.is_match(&l.text)
     })
+}
+
+fn deps_match(lines: &[excerpt::Line]) -> bool {
+    line_match(lines, &DEPS)
+        || lines
+            .iter()
+            .any(|l| EXIT.is_match(&l.text) && DEPS.is_match(&l.text))
+        || excerpt_matches(lines, &DEPS_ADVISORY)
 }
 
 fn excerpt_matches(lines: &[excerpt::Line], re: &Regex) -> bool {
@@ -310,6 +324,11 @@ mod tests {
                 "timeout exit 124",
                 "timeout",
                 b"> vendor/bin/pest --parallel\nScript vendor/bin/pest --parallel handling the test event returned with error code 124\n",
+            ),
+            (
+                "eslint with npm audit hint in tail",
+                "lint",
+                b"added 42 packages\n3 vulnerabilities\nRun `npm audit` for details.\n\n\xe2\x9c\x96 1 problem (1 error, 0 warnings)\n",
             ),
         ];
         for (label, want, log) in cases {

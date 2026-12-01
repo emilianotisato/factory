@@ -85,3 +85,8 @@ Row **FR-5** of [`prd.md`](prd.md) §9 QA plan:
 - **FR-5:** run `cargo test --test worker universal_path_shims` — verify worker `git push` to temp local bare repo (including `-C` and `file://`) succeeds, while the full regression corpus (network URLs, network `pushurl`, `-c url... push`, repo-configured `insteadOf` on raw path, `remote.pushDefault` precedence, own repo/`.git`/lane worktree/own origin bare repo, `send-pack`, `gh`) exits 126.
 
 **Acceptance:** after the checkpoint, transcript for FR-5 is recorded in **Progress**.
+
+**Code-review fixes (2026-12-01).**
+- Refuse `--receive-pack` / `--exec` and configured `receivepack` pushes; deny unknown long push options and abbreviated value flags (`src/worker.rs` `GIT_SHIM`).
+- Resolve relative push URLs from the worktree top-level and set `GIT_CEILING_DIRECTORIES` on destination `rev-parse` (symlink and parent-repo escapes).
+- Regression asserts for `--receive-pack=` and abbreviated `--repo` (`src/worker.rs` tests); mock `git` delegates bare `rev-parse` so mixed-pushurl refusal stays observable.

@@ -1,5 +1,5 @@
 //! Pre-existing test diffs against a run-start snapshot of authorized paths from the PRD.
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
 use regex::Regex;
@@ -670,16 +670,23 @@ pub fn is_allow_answer(text: &str) -> bool {
     false
 }
 
+pub fn is_bare_allow_answer(text: &str) -> bool {
+    let t = text.trim();
+    t.eq_ignore_ascii_case("allow") || t.eq_ignore_ascii_case("approved")
+}
+
 pub fn sync_allow_answers(run: &mut Run, feature_dir: &Path) -> Result<()> {
-    let allowed_ids: HashSet<String> = run
+    let allowed: HashMap<String, String> = run
         .events()?
         .iter()
         .filter_map(|e| match &e.kind {
-            EventKind::BlockAnswered { id, text, .. } if is_allow_answer(text) => Some(id.clone()),
+            EventKind::BlockAnswered { id, text, .. } if is_allow_answer(text) => {
+                Some((id.clone(), text.clone()))
+            }
             _ => None,
         })
         .collect();
-    if allowed_ids.is_empty() {
+    if allowed.is_empty() {
         return Ok(());
     }
     let entries = answers::entries(feature_dir)?;
@@ -688,10 +695,14 @@ pub fn sync_allow_answers(run: &mut Run, feature_dir: &Path) -> Result<()> {
         if !entry.title.starts_with(BLOCK_PREFIX) || !entry.resolved {
             continue;
         }
-        if !allowed_ids.contains(&entry.id) {
+        let Some(answer) = allowed.get(&entry.id) else {
+            continue;
+        };
+        let entry_paths = violated_paths_from_body(&entry.body);
+        if entry_paths.len() > 1 && !is_bare_allow_answer(answer) {
             continue;
         }
-        paths.extend(violated_paths_from_body(&entry.body));
+        paths.extend(entry_paths);
     }
     if paths.is_empty() {
         return Ok(());
@@ -1029,6 +1040,43 @@ mod tests {
         ] {
             assert!(!is_allow_answer(bad), "expected reject for {bad:?}");
         }
+    }
+
+    #[test]
+    fn sync_allow_reasoned_answer_does_not_authorize_multi_path_block() {
+        let (d, _) = repo_with_base_test();
+        let root = d.path();
+        let body = "- `tests/a.rs`\n- `tests/b.rs`\n";
+        let data = tempfile::tempdir().unwrap();
+        let mut run = crate::run::Run::create(data.path(), root, "001", None, 1).unwrap();
+        let feature_dir = data.path().join("feature");
+        fs::create_dir_all(&feature_dir).unwrap();
+        let block_id = answers::add_block(
+            &feature_dir,
+            None,
+            Some("checkpoint"),
+            &answers::block_title(&format!("{BLOCK_PREFIX} multi")),
+            body,
+        )
+        .unwrap();
+        let reply = "allow tests/a.rs, revert tests/b.rs";
+        run.emit(EventKind::BlockAnswered {
+            id: block_id.clone(),
+            slice: None,
+            text: reply.into(),
+        })
+        .unwrap();
+        answers::resolve(
+            &feature_dir,
+            &answers::find(&feature_dir, &block_id).unwrap().unwrap(),
+            reply,
+        )
+        .unwrap();
+        sync_allow_answers(&mut run, &feature_dir).unwrap();
+        assert!(
+            run.state().authorized_tests.is_empty(),
+            "scoped reason must not authorize all listed paths"
+        );
     }
 
     #[test]

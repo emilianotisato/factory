@@ -620,12 +620,14 @@ fn detect_gate_red_rate(db: &Db, recent: &RecentFeatures) -> Result<Vec<Scar>> {
         if qualifying.len() >= 2 {
             let repo_list: Vec<String> = qualifying.iter().map(|(r, _)| (*r).clone()).collect();
             let total: u64 = qualifying.iter().map(|(_, runs)| runs.len() as u64).sum();
-            let refs: Vec<String> = qualifying
+            let mut refs: Vec<String> = qualifying
                 .iter()
                 .flat_map(|(_, runs)| runs.iter().cloned())
                 .collect::<BTreeSet<_>>()
                 .into_iter()
                 .collect();
+            refs.sort_by(|a, b| b.cmp(a));
+            refs.truncate(10);
             scars.push(make_scar(
                 "gate_red_rate",
                 "factory",

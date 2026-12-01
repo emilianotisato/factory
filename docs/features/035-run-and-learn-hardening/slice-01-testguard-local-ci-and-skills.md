@@ -78,3 +78,6 @@ Rows **FR-1** and **FR-4** of [`prd.md`](prd.md) §9 QA plan:
 - **FR-4:** run `cargo test --test closeout local_ci`, `cargo test --test cockpit deliver_skill_handles_local_ci_mode`, `cargo test --test delivery_hardening`, and `cargo test --test skills_bundle` — verify `ci = local` commits clean subjects without `[skip ci]`, skips `gh pr checks`, emits `ci_local`, and updates PR note, README, and skill wording.
 
 **Acceptance:** after the checkpoint, transcripts for FR-1 and FR-4 are recorded in **Progress**.
+
+**Code-review fixes (2026-12-01).**
+- Multi-path `BLOCK-n` bodies with a reasoned `allow …` reply no longer authorize every listed test path; only bare `allow` / `approved` widens multi-path blocks (`src/testguard.rs`).
