@@ -177,7 +177,13 @@ Every FR in this PRD is an observed failure from live `factory` runs and `factor
 
 ## 10. Slices
 
-_(Not sliced yet. Run `/slice`.)_
+Three mutually independent slices, one branch (`feat/run-and-learn-hardening`), one PR, one commit per slice. All three can build in parallel across lanes with zero file overlap; Prove runs at checkpoints (`checkpoint_every = 2`: CP-1 after two slices land, CP-2 after the third).
+
+- **Slice 01: testguard allow-with-reason, local CI, and skill bundle** (FR-1, FR-4). Groups both skill-editing FRs together so the `0.21.1 → 0.21.2` bump (`Cargo.toml`, `Cargo.lock`, `mods/cockpit/*`) and `skills/bundle.lock` relock happen once offline (`Ordering::Greater` skips `git ls-remote origin`). Touches `src/testguard.rs`, `src/cli/answer.rs`, `src/closeout.rs`, `src/docs/preflight.rs`, `skills/`, `README.md`, `mods/cockpit/`, and their tests.
+- **Slice 02: gate failure classifier, other backfill, and retro step dedup** (FR-2, FR-3). Self-contained inside `src/learn/{classify,detect,sync}.rs` and `tests/learn.rs`.
+- **Slice 03: worker git shim local-path remote allowance** (FR-5). Highest-risk slice (loosens a POSIX `/bin/sh` push isolation guard), isolated to `src/worker.rs` and `tests/worker.rs`.
+
+`qa-guide.md` holds the one human row: a ~2-minute live `factory learn --all-repos` check after merge and upgrade.
 
 ## 11. Non-goals
 
