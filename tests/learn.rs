@@ -989,6 +989,76 @@ fn learn_scars_count_only_each_repos_last_ten_features() {
 }
 
 #[test]
+fn learn_scar_window_is_per_repo_not_global_across_repos() {
+    let fx = Fixture::new("learn-window-two-repos");
+    let data = data_dir(&fx);
+    let db = Db::open(&data.join("factory.db")).unwrap();
+    let busy_dir = tempfile::TempDir::new().unwrap();
+    let quiet_dir = tempfile::TempDir::new().unwrap();
+    let ra = busy_dir.path().canonicalize().unwrap();
+    let rb = quiet_dir.path().canonicalize().unwrap();
+    fs::create_dir_all(ra.join("docs/features/001-x")).unwrap();
+    fs::create_dir_all(rb.join("docs/features/001-x")).unwrap();
+    let ra_s = ra.to_string_lossy().to_string();
+    let rb_s = rb.to_string_lossy().to_string();
+    let _keep = (busy_dir, quiet_dir);
+
+    for i in 1..=12_u32 {
+        let feat = format!("{i:03}");
+        seed_run_for(
+            &db,
+            &format!("busy-{feat}"),
+            &ra_s,
+            &feat,
+            &format!("2026-11-{i:02}T00:00:00Z"),
+        );
+    }
+    for i in 1..=5_u32 {
+        let feat = format!("{i:03}");
+        seed_run_for(
+            &db,
+            &format!("quiet-{feat}"),
+            &rb_s,
+            &feat,
+            &format!("2026-01-{i:02}T00:00:00Z"),
+        );
+    }
+    for _ in 0..5 {
+        red_gate(&db, "quiet-005", "test");
+    }
+
+    let quiet = learn(
+        &fx,
+        &["--repo", rb.to_str().unwrap(), "--no-sync", "--json"],
+    );
+    assert!(quiet.status.success());
+    let qv: Value = serde_json::from_slice(&quiet.stdout).unwrap();
+    assert!(
+        qv["scars"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["detector"] == "gate_red_rate"),
+        "quiet repo should still see its own recent-feature reds, got: {qv}"
+    );
+
+    let busy = learn(
+        &fx,
+        &["--repo", ra.to_str().unwrap(), "--no-sync", "--json"],
+    );
+    assert!(busy.status.success());
+    let bv: Value = serde_json::from_slice(&busy.stdout).unwrap();
+    assert!(
+        bv["scars"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|s| s["detector"] != "gate_red_rate"),
+        "busy repo has no reds in this fixture, got: {bv}"
+    );
+}
+
+#[test]
 fn rubber_stamp_scar_ignores_fyi_reviews() {
     let fx = Fixture::new("learn-decide-only");
     let repo = fx.path().canonicalize().unwrap();

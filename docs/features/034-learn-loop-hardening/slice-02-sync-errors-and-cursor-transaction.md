@@ -56,3 +56,9 @@ Inner loop: 2 runs, 0 red, 1 min (26s + 14s) — caught: nothing (BLOCK-1 Option
 Rows FR-4 and FR-5 of `prd.md` §9. Run the tests from tasks 1 and 3 and keep their transcripts. For FR-5, also read back the DB rows the test asserts.
 
 **Acceptance:** after the checkpoint, each row has its transcript in Progress.
+
+**Code-review fixes (2026-12-01).**
+- `Savepoint::drop` on the outermost savepoint now runs plain `ROLLBACK` when `RELEASE` never committed, so a `SQLITE_BUSY` on commit cannot strand the connection in an open transaction (`src/db.rs`).
+- `write_sync_errors` flattens newlines in `repo`, `feature`, `step`, and `message`, keeping one stderr line per error (`src/cli/learn.rs`).
+- `cursor_repair_failure_keeps_the_original_rows` asserts AD-1’s `run <run_id>:` prefix and a non-vacuous ` 001 cursor: ` stderr token (`tests/docs_log.rs`).
+- `learn_scar_window_is_per_repo_not_global_across_repos` proves the recent-feature window is keyed per repo, not globally (`tests/learn.rs`).

@@ -775,7 +775,11 @@ fn cursor_repair_failure_keeps_the_original_rows() {
         errors[0]["message"]
             .as_str()
             .unwrap_or("")
-            .contains("injected"),
+            .contains("run 001-20261130-cursor-tx:")
+            && errors[0]["message"]
+                .as_str()
+                .unwrap_or("")
+                .contains("injected"),
         "unexpected error message: {}",
         errors[0]["message"]
     );
@@ -787,7 +791,7 @@ fn cursor_repair_failure_keeps_the_original_rows() {
         .collect();
     assert_eq!(err_lines.len(), 1, "stderr: {failed_stderr}");
     assert!(
-        err_lines[0].contains("cursor") && err_lines[0].contains("injected"),
+        err_lines[0].contains(" 001 cursor: ") && err_lines[0].contains("injected"),
         "unexpected stderr line: {}",
         err_lines[0]
     );

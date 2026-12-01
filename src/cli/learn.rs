@@ -127,11 +127,21 @@ pub fn learn(args: &LearnArgs, out: &mut dyn Write) -> Result<i32> {
     run_default(args, out)
 }
 
+fn sync_error_field(s: &str) -> String {
+    s.replace(['\r', '\n'], " ")
+}
+
 fn write_sync_errors(errors: &[SyncError], err: &mut dyn Write) {
     for e in errors {
-        let feature = e.feature.as_deref().unwrap_or("-");
-        let msg = e.message.replace(['\r', '\n'], " ");
-        let _ = writeln!(err, "learn sync: {} {} {}: {msg}", e.repo, feature, e.step);
+        let repo = sync_error_field(&e.repo);
+        let feature = e
+            .feature
+            .as_deref()
+            .map(sync_error_field)
+            .unwrap_or_else(|| "-".into());
+        let step = sync_error_field(&e.step);
+        let msg = sync_error_field(&e.message);
+        let _ = writeln!(err, "learn sync: {repo} {feature} {step}: {msg}");
     }
 }
 
@@ -548,7 +558,7 @@ mod tests {
                 repo: "/work/demo".into(),
                 feature: Some("001".into()),
                 step: "log".into(),
-                message: "is a directory".into(),
+                message: "is a\ndirectory".into(),
             },
             SyncError {
                 repo: "/work/demo".into(),
@@ -561,7 +571,25 @@ mod tests {
         write_sync_errors(&errors, &mut buf);
         assert_eq!(
             String::from_utf8(buf).unwrap(),
-            "learn sync: /work/demo 001 log: is a directory\nlearn sync: /work/demo - gates: db locked\n"
+            "learn sync: /work/demo 001 log: is a directory\nlearn sync: /work/demo - gates: db locked\n",
         );
+
+        let mut buf2 = Vec::new();
+        write_sync_errors(
+            &[SyncError {
+                repo: "/work/demo\nforked".into(),
+                feature: None,
+                step: "log".into(),
+                message: "x".into(),
+            }],
+            &mut buf2,
+        );
+        let line = String::from_utf8(buf2).unwrap();
+        assert_eq!(
+            line.lines().count(),
+            1,
+            "repo newline must not split stderr"
+        );
+        assert!(line.starts_with("learn sync: /work/demo forked "));
     }
 }

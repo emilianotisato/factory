@@ -1352,15 +1352,18 @@ struct Savepoint<'a> {
     conn: &'a Connection,
     name: &'static str,
     committed: bool,
+    outermost: bool,
 }
 
 impl<'a> Savepoint<'a> {
     fn new(conn: &'a Connection, name: &'static str) -> Result<Self> {
+        let outermost = conn.is_autocommit();
         conn.execute_batch(&format!("SAVEPOINT {name}"))?;
         Ok(Self {
             conn,
             name,
             committed: false,
+            outermost,
         })
     }
 
@@ -1378,10 +1381,14 @@ impl<'a> Savepoint<'a> {
 impl Drop for Savepoint<'_> {
     fn drop(&mut self) {
         if !self.committed {
-            let _ = self.conn.execute_batch(&format!(
-                "ROLLBACK TO SAVEPOINT {}; RELEASE SAVEPOINT {};",
-                self.name, self.name
-            ));
+            if self.outermost {
+                let _ = self.conn.execute_batch("ROLLBACK");
+            } else {
+                let _ = self.conn.execute_batch(&format!(
+                    "ROLLBACK TO SAVEPOINT {}; RELEASE SAVEPOINT {};",
+                    self.name, self.name
+                ));
+            }
         }
     }
 }
