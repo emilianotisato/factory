@@ -1049,7 +1049,7 @@ fn rubber_stamp_scar_ignores_fyi_reviews() {
             entries.push(LogEntryRow {
                 repo: repo_s.clone(),
                 feature: "001".into(),
-                entry_id: format!("REV-dec-{i}"),
+                entry_id: format!("rev-kept-{i}"),
                 kind: "review".into(),
                 ts: "2026-11-28T00:01:00Z".into(),
                 slice: None,
@@ -1120,12 +1120,12 @@ fn rubber_stamp_scar_ignores_fyi_reviews() {
     assert_eq!(
         refs,
         vec![
-            "REV-dec-1",
-            "REV-dec-2",
-            "REV-dec-3",
-            "REV-dec-4",
-            "REV-dec-5",
-            "REV-dec-6",
+            "rev-kept-1",
+            "rev-kept-2",
+            "rev-kept-3",
+            "rev-kept-4",
+            "rev-kept-5",
+            "rev-kept-6",
         ]
     );
 }

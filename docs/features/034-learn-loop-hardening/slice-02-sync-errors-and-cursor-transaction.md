@@ -7,7 +7,7 @@
 - `learn_sync_reports_a_failing_feature_and_syncs_the_rest`: returning early on `sync_feature_log` error failed at `v["log_entries"]` (`left: Some(0)`, `right: Some(1)` — `002` unsynced).
 - `db::tests::insert_tool_calls_nests_inside_an_open_transaction`: reverting `insert_tool_calls` to `unchecked_transaction()` failed on nested `BEGIN` (`cannot start a transaction within a transaction`).
 - `cursor_repair_failure_keeps_the_original_rows`: removing the transaction in `repair_one_cursor_run` failed `snapshot(&db) == before` with worker 1's rows rewritten to `["Bash", "Read", "Edit"]` and worker 2's row deleted.
-Inner loop: 2 runs, 0 red, 1 min (26s + 14s) — caught: nothing (BLOCK-1 Option 3 targeted command: `docs_log` 11/11, `learn` 6/6, `--lib` 538/538 with 4 git-push tests skipped). Deviations: none (targeted inner loop per BLOCK-1 resolution; full gate and Prove rows FR-4, FR-5 run at checkpoint).
+Inner loop: 2 runs, 0 red, 1 min (26s + 14s) — caught: nothing (BLOCK-1 Option 3 targeted command: `docs_log` 11/11, `learn` 6/6, `--lib` 538/538 with 4 git-push tests skipped). Deviations: none (targeted inner loop per BLOCK-1 resolution; full gate and Prove rows FR-4, FR-5 run at checkpoint). cp-1 FR-4: cp-1/FR-4/transcript.txt · FR-5: cp-1/FR-5/transcript.txt, cp-1/FR-5/db-readback.txt.
 
 **Slice**: After this slice, `factory learn sync` and `factory learn` survive an error in one feature, one repo step or one Cursor run, report it on stderr and in `--json`, and keep syncing. A failed Cursor repair rolls back its whole run, so no telemetry is lost and the run is retried next sync.
 

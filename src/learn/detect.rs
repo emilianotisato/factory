@@ -1295,7 +1295,7 @@ mod tests {
             &[crate::db::LogEntryRow {
                 repo: "/repo/a".into(),
                 feature: "020".into(),
-                entry_id: "AD-1".into(),
+                entry_id: "log-entry-bump".into(),
                 kind: "decision".into(),
                 ts: "2026-11-25T00:00:00Z".into(),
                 slice: None,
