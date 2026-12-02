@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use regex::Regex;
@@ -598,39 +598,45 @@ fn detect_gate_red_rate(db: &Db, recent: &RecentFeatures) -> Result<Vec<Scar>> {
         }
     }
 
-    let mut class_repos: HashMap<String, HashMap<String, usize>> = HashMap::new();
+    let mut class_repos: HashMap<String, BTreeMap<String, Vec<String>>> = HashMap::new();
     for (repo, gates) in &by_repo {
-        for (red, cached, fc, _) in gates {
+        for (red, cached, fc, run_id) in gates {
             if *cached || !*red {
                 continue;
             }
             if let Some(c) = fc {
-                *class_repos
+                class_repos
                     .entry(c.clone())
                     .or_default()
                     .entry(repo.clone())
-                    .or_insert(0) += 1;
+                    .or_default()
+                    .push(run_id.clone());
             }
         }
     }
     for (class, repos) in &class_repos {
-        let qualifying: Vec<&String> = repos
-            .iter()
-            .filter(|(_, n)| **n >= 3)
-            .map(|(r, _)| r)
-            .collect();
+        let qualifying: Vec<(&String, &Vec<String>)> =
+            repos.iter().filter(|(_, runs)| runs.len() >= 3).collect();
         if qualifying.len() >= 2 {
-            let repo_list: Vec<String> = qualifying.iter().map(|s| (*s).clone()).collect();
-            let total: u64 = qualifying.iter().map(|r| repos[*r] as u64).sum();
+            let repo_list: Vec<String> = qualifying.iter().map(|(r, _)| (*r).clone()).collect();
+            let total: u64 = qualifying.iter().map(|(_, runs)| runs.len() as u64).sum();
+            let mut refs: Vec<String> = qualifying
+                .iter()
+                .flat_map(|(_, runs)| runs.iter().cloned())
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect();
+            refs.sort_by(|a, b| b.cmp(a));
+            refs.truncate(10);
             scars.push(make_scar(
                 "gate_red_rate",
                 "factory",
                 &format!("class:{class}"),
-                repo_list.clone(),
+                repo_list,
                 &format!("Cross-repo failure class: {class}"),
                 &format!("{} repos with ≥3 reds each", qualifying.len()),
                 total,
-                Vec::new(),
+                refs,
                 if class == "env" || class == "oom" {
                     "config"
                 } else {

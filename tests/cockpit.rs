@@ -829,11 +829,19 @@ fn the_cockpit_skill_is_under_sixty_lines_and_names_the_five_commands() {
 fn deliver_skill_handles_local_ci_mode() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let text = fs::read_to_string(root.join("skills/deliver/SKILL.md")).unwrap();
+    assert!(
+        !text.contains("[skip ci]"),
+        "deliver/SKILL.md must not mention [skip ci]"
+    );
+    assert!(
+        !text.contains("skip-CI"),
+        "deliver/SKILL.md must not mention skip-CI"
+    );
     for needle in [
         "`--ci local|remote` only when the owner gave one",
         "The CI-mode `ASK-n` offers exactly `local`, `remote` and `proceed`, with no `Other`",
-        "commit it by pathspec, the last commit before the push. When `factory status <id> --json` gives `ci` as `\"local\"`, end that commit's subject with `[skip ci]`. Push once.",
-        "GitHub skips every PR run, ready for review included, while the head commit says `[skip ci]`: one new commit without it (an empty one will do) runs the merge checks",
+        "commit it by pathspec, the last commit before the push. Push once.",
+        "With `ci` `\"local\"`, add that remote CI watch was skipped and draft-silent PR workflows (`if: github.event.pull_request.draft == false`) keep draft pushes quiet without commit tags.",
     ] {
         assert_unique_passage("deliver/SKILL.md", &text, needle);
     }

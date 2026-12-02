@@ -1284,3 +1284,177 @@ fn learn_sync_reports_a_failing_feature_and_syncs_the_rest() {
         String::from_utf8_lossy(&clean_out.stderr)
     );
 }
+
+#[test]
+fn learn_sync_reclassifies_other_gates_idempotently() {
+    let fx = Fixture::new("learn-reclassify-other");
+    let repo = fx.path().canonicalize().unwrap();
+    let repo_s = repo.to_string_lossy().to_string();
+    let data = data_dir(&fx);
+    let db = Db::open(&data.join("factory.db")).unwrap();
+
+    let run_id = "reclass-run-1";
+    seed_run(&db, run_id, &repo_s);
+    red_gate(&db, run_id, "other");
+
+    let gate_dir = data.join("runs").join(run_id).join("gates");
+    fs::create_dir_all(&gate_dir).unwrap();
+    fs::write(
+        gate_dir.join("1-1.log"),
+        "Found 1 security vulnerability advisory affecting 1 package:\n\
+         | Package | symfony/http-foundation |\n\
+         | CVE | CVE-2026-12345 |\n\
+         Script @composer audit handling the deps:audit event returned with error code 1\n",
+    )
+    .unwrap();
+
+    let unchanged_run = "reclass-run-unchanged";
+    seed_run(&db, unchanged_run, &repo_s);
+    db.insert_gate(&GateInsert {
+        run_id: unchanged_run,
+        source: "driver",
+        kind: "checkpoint",
+        cmd: "gate",
+        red: true,
+        minutes: 1.0,
+        at: "2026-11-28T00:00:00Z",
+        worker_id: None,
+        cached: false,
+        checkpoint: Some(1),
+        attempt: Some(1),
+        failure_class: Some("other"),
+        failure_sig: Some("something completely unclassifiable"),
+    })
+    .unwrap();
+    let unchanged_dir = data.join("runs").join(unchanged_run).join("gates");
+    fs::create_dir_all(&unchanged_dir).unwrap();
+    fs::write(
+        unchanged_dir.join("1-1.log"),
+        "something completely unclassifiable\n",
+    )
+    .unwrap();
+
+    let first = learn(&fx, &["sync", "--repo", repo.to_str().unwrap(), "--json"]);
+    assert!(
+        first.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    let fv: Value = serde_json::from_slice(&first.stdout).unwrap();
+    assert_eq!(fv["gates_classified"].as_u64(), Some(1), "first sync: {fv}");
+
+    let stored: String = db
+        .conn()
+        .query_row(
+            "SELECT failure_class FROM gates WHERE run_id = ?1",
+            [run_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored, "deps");
+
+    let second = learn(&fx, &["sync", "--repo", repo.to_str().unwrap(), "--json"]);
+    assert!(
+        second.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&second.stderr)
+    );
+    let sv: Value = serde_json::from_slice(&second.stdout).unwrap();
+    assert_eq!(
+        sv["gates_classified"].as_u64(),
+        Some(0),
+        "second sync should be idempotent: {sv}"
+    );
+}
+
+#[test]
+fn cross_repo_gate_class_scar_carries_evidence_refs() {
+    let fx = Fixture::new("learn-cross-repo-refs");
+    let repo_a = fx.path().canonicalize().unwrap();
+    let repo_a_s = repo_a.to_string_lossy().to_string();
+    let tmp_b = tempfile::TempDir::new().unwrap();
+    let repo_b = tmp_b.path().canonicalize().unwrap();
+    fs::create_dir_all(repo_b.join("docs/features/001-b")).unwrap();
+    let repo_b_s = repo_b.to_string_lossy().to_string();
+    let db = Db::open(&data_dir(&fx).join("factory.db")).unwrap();
+
+    let mut expected_runs = Vec::new();
+    for (repo, prefix) in [(&repo_a_s, "xr-a"), (&repo_b_s, "xr-b")] {
+        for i in 0..3 {
+            let run = format!("{prefix}-{i}");
+            seed_run(&db, &run, repo);
+            red_gate(&db, &run, "deps");
+            expected_runs.push(run);
+        }
+    }
+
+    let out = learn(&fx, &["--all-repos", "--no-sync", "--json"]);
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let scar = v["scars"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"].as_str() == Some("gate_red_rate:factory:class:deps"))
+        .unwrap_or_else(|| panic!("expected cross-repo class:deps scar, got: {v}"));
+    let refs: Vec<String> = scar["evidence_refs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x.as_str().unwrap().to_string())
+        .collect();
+    assert!(!refs.is_empty(), "expected non-empty evidence_refs");
+    expected_runs.sort();
+    let mut sorted_refs = refs;
+    sorted_refs.sort();
+    assert_eq!(sorted_refs, expected_runs);
+}
+
+#[test]
+fn learn_sync_deduplicates_colliding_retro_steps() {
+    let fx = Fixture::new("learn-retro-dedup");
+    let repo = fx.path().canonicalize().unwrap();
+    let repo_s = repo.to_string_lossy().to_string();
+
+    let features_dir = repo.join("docs/features");
+    if features_dir.exists() {
+        fs::remove_dir_all(&features_dir).unwrap();
+    }
+    let feat = features_dir.join("001-dedup");
+    fs::create_dir_all(&feat).unwrap();
+    fs::write(
+        feat.join("retro.md"),
+        "# Retro\n\n\
+         ## Cost vs catch\n\n\
+         | Step | Cost | Caught | Verdict |\n\
+         |---|---|---|---|\n\
+         | Polish — second opinion fallback | 1m | nothing | keep |\n\
+         | Polish — second opinion | 4m | 2 real bugs | tune · prompt too noisy |\n",
+    )
+    .unwrap();
+
+    let out = learn(&fx, &["sync", "--repo", repo.to_str().unwrap(), "--json"]);
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["errors"], serde_json::json!([]), "sync output: {v}");
+    assert_eq!(v["retro_steps"].as_u64(), Some(1), "sync output: {v}");
+
+    let db = Db::open(&data_dir(&fx).join("factory.db")).unwrap();
+    let verdict: String = db
+        .conn()
+        .query_row(
+            "SELECT verdict FROM retro_steps WHERE repo = ?1 AND feature = '001' AND step = 'polish_second_opinion'",
+            [&repo_s],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(verdict, "tune");
+}

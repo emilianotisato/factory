@@ -122,7 +122,7 @@ pub fn run(
         return Ok(o);
     }
     let local = ci_mode(run, cfg) == CiMode::Local;
-    if !shipped && let Some(o) = ship(run, docs, board, local, out)? {
+    if !shipped && let Some(o) = ship(run, docs, board, out)? {
         return Ok(o);
     }
     if let Some(o) = open_pr(run, docs, board, local, out)? {
@@ -144,22 +144,12 @@ fn ci_mode(run: &Run, cfg: &Config) -> CiMode {
         .unwrap_or(CiMode::Remote)
 }
 
-/// A subject GitHub Actions skips: the local gates already ran on this head.
-fn skip_ci(text: &str, local: bool) -> String {
-    if local {
-        format!("{text} [skip ci]")
-    } else {
-        text.to_string()
-    }
-}
-
 fn ci_local(run: &mut Run, out: &mut dyn Write) -> Result<Outcome> {
     let head = ci::head(&run.state().repo)?;
     say(
         out,
         &format!(
-            "ci: local mode — remote CI skipped at {}; GitHub skips every PR run, ready for review included, \
-             while the head commit says `[skip ci]`: one new commit without it runs the required merge checks",
+            "ci: local mode — remote CI watch skipped at {}; local gates passed on this branch",
             short(&head)
         ),
     )?;
@@ -1086,7 +1076,8 @@ pub fn flagged(body: &str, line: &str) -> String {
     format!("{line}\n\n{rest}")
 }
 
-const LOCAL_CI_PR_NOTE: &str = "> Local CI mode: remove any skip-CI tags from the squash-merge commit message on merge so `main` workflows still run.";
+const LOCAL_CI_PR_NOTE: &str =
+    "> Local CI mode: remote CI watch was skipped; local gates passed on this branch.";
 
 pub fn local_ci_note_body(text: &str) -> String {
     if text.contains(LOCAL_CI_PR_NOTE) {
@@ -1165,7 +1156,6 @@ fn ship(
     run: &mut Run,
     docs: &Docs,
     board: &Status,
-    local: bool,
     out: &mut dyn Write,
 ) -> Result<Option<Outcome>> {
     let feature = run.state().feature.clone();
@@ -1267,11 +1257,7 @@ fn ship(
     let committed = commit::commit(
         &repo,
         &want,
-        &commit::message(
-            board,
-            "docs",
-            &skip_ci(&format!("ship PRD-{feature}"), local),
-        ),
+        &commit::message(board, "docs", &format!("ship PRD-{feature}")),
     )?;
     match &committed {
         Some(c) => say(
@@ -1344,7 +1330,7 @@ fn open_pr(
         )?;
         return Ok(Some(Outcome::Done));
     }
-    if let Some(o) = push(run, docs, board, &branch, local, out)? {
+    if let Some(o) = push(run, docs, board, &branch, out)? {
         return Ok(Some(o));
     }
     let body = run.dir().join(PR_BODY_FILE);
@@ -1449,7 +1435,6 @@ fn push(
     docs: &Docs,
     board: &Status,
     branch: &str,
-    local: bool,
     out: &mut dyn Write,
 ) -> Result<Option<Outcome>> {
     let repo = run.state().repo.clone();
@@ -1457,7 +1442,7 @@ fn push(
     if let Some(o) = branch_guard(run, docs, feature_dir, "pr", "push", out)? {
         return Ok(Some(o));
     }
-    refresh_numbers(run, board, local, out)?;
+    refresh_numbers(run, board, out)?;
     match ci::push(&repo, branch)? {
         Ok(()) => {
             say(out, &format!("pr: pushed {branch} to origin"))?;
@@ -1485,7 +1470,7 @@ fn push(
 
 /// A section that cannot be computed or written is said and skipped; a failed commit still stops the push.
 /// The retro is committed even when the write changed nothing: a driver killed before its commit left it on disk.
-fn refresh_numbers(run: &Run, board: &Status, local: bool, out: &mut dyn Write) -> Result<()> {
+fn refresh_numbers(run: &Run, board: &Status, out: &mut dyn Write) -> Result<()> {
     let repo = &run.state().repo;
     let retro = repo.join(&board.dir).join("retro.md");
     if !retro.exists() {
@@ -1499,7 +1484,7 @@ fn refresh_numbers(run: &Run, board: &Status, local: bool, out: &mut dyn Write) 
             if let Some(c) = commit::commit(
                 repo,
                 &[path],
-                &commit::message(board, "docs", &skip_ci("refresh numbers", local)),
+                &commit::message(board, "docs", "refresh numbers"),
             )? {
                 say(
                     out,
@@ -1752,7 +1737,7 @@ fn watch_ci(
                         if run.state().stop_requested {
                             return Ok(Some(Outcome::Stopped));
                         }
-                        if let Some(o) = push(run, docs, board, &branch, false, out)? {
+                        if let Some(o) = push(run, docs, board, &branch, out)? {
                             return Ok(Some(o));
                         }
                         since = Instant::now();
@@ -2866,8 +2851,14 @@ mod tests {
     }
 
     #[test]
-    fn local_mode_adds_a_token_free_squash_merge_note_once() {
+    fn local_mode_adds_a_token_free_local_ci_note_once() {
         assert!(!LOCAL_CI_PR_NOTE.contains("[skip ci]"));
+        assert!(!LOCAL_CI_PR_NOTE.contains("skip-CI"));
+        assert!(!LOCAL_CI_PR_NOTE.contains("squash-merge"));
+        assert!(
+            LOCAL_CI_PR_NOTE
+                .contains("remote CI watch was skipped; local gates passed on this branch")
+        );
         let body = "## PRD-001 — x\n\nBody.\n";
         let once = local_ci_note_body(body);
         assert!(once.contains(LOCAL_CI_PR_NOTE), "{once}");

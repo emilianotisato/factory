@@ -1,6 +1,6 @@
 [package]
 name = "factory"
-version = "0.21.1"
+version = "0.21.2"
 edition = "2024"
 publish = false
 repository = "https://github.com/emilianotisato/factory"
@@ -46,6 +46,9 @@ tempfile = "3"
 # backtraces readable at a fraction of the size.
 [profile.dev]
 debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
 
 # The profile that 'dist' will build with
 [profile.dist]
