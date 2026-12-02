@@ -47,6 +47,9 @@ tempfile = "3"
 [profile.dev]
 debug = "line-tables-only"
 
+[profile.dev.package."*"]
+debug = false
+
 # The profile that 'dist' will build with
 [profile.dist]
 inherits = "release"
