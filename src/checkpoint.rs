@@ -1,12 +1,14 @@
 //! Every step is re-entrant from the board and the run dir alone: a resume lands here before any spawn.
 use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt;
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
 
@@ -389,6 +391,33 @@ pub fn run(
             run.emit(EventKind::CheckpointDone { n, sha })?;
             return Ok(Outcome::Done);
         }
+        if newest.is_some() && fresh && !missing_tests.is_empty() {
+            settle(
+                run,
+                row_id,
+                &session_id,
+                &exit.summary,
+                WorkerOutcome::Blocked,
+            )?;
+            let (id, title) = block_missing_tests(
+                run,
+                &feature_dir,
+                n,
+                &covers,
+                &pack.rows,
+                &missing_tests,
+                ("lane", &lane_dir),
+            )?;
+            say(
+                out,
+                &format!("checkpoint {n}: missing named test — {id} written to log.jsonl: {title}"),
+            )?;
+            return Ok(Outcome::Parked {
+                what: park_line(&id, &title),
+                id,
+                fresh: true,
+            });
+        }
         let open_now = open_checkpoint_blocks(&feature_dir)?;
         if let Some((id, title)) = open_now
             .into_iter()
@@ -419,35 +448,6 @@ pub fn run(
             });
         }
         if let Some(thin) = newest.filter(|_| fresh) {
-            if !missing_tests.is_empty() {
-                settle(
-                    run,
-                    row_id,
-                    &session_id,
-                    &exit.summary,
-                    WorkerOutcome::Blocked,
-                )?;
-                let (id, title) = block_missing_tests(
-                    run,
-                    &feature_dir,
-                    n,
-                    &covers,
-                    &pack.rows,
-                    &missing_tests,
-                    ("lane", &lane_dir),
-                )?;
-                say(
-                    out,
-                    &format!(
-                        "checkpoint {n}: missing named test — {id} written to log.jsonl: {title}"
-                    ),
-                )?;
-                return Ok(Outcome::Parked {
-                    what: park_line(&id, &title),
-                    id,
-                    fresh: true,
-                });
-            }
             let missing: Vec<u32> = covers
                 .iter()
                 .copied()
@@ -1508,6 +1508,7 @@ fn unproven_rows(evidence: &Path, n: u32, rows: &[QaRow]) -> Vec<String> {
 }
 
 const SKIP_WALK_DIRS: &[&str] = &["vendor", "node_modules", "target", "dist", ".git"];
+const MAX_TEST_FILE_BYTES: u64 = 2 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct MissingNamedTests {
@@ -1558,6 +1559,31 @@ fn collapse_whitespace(text: &str) -> String {
     out
 }
 
+fn opens_quote(bytes: &[u8], i: usize) -> bool {
+    let b = bytes[i];
+    if b != b'"' && b != b'\'' {
+        return false;
+    }
+    if i == 0 {
+        return true;
+    }
+    let prev = bytes[i - 1];
+    if is_ident_byte(prev) {
+        return false;
+    }
+    if b == b'\'' {
+        if prev == b')' {
+            return false;
+        }
+        if (prev == b'`' || prev == b'*')
+            && bytes[..i].iter().filter(|&&c| c == prev).count() % 2 == 0
+        {
+            return false;
+        }
+    }
+    true
+}
+
 fn proof_test_tokens(proof: &str) -> Vec<String> {
     let bytes = proof.as_bytes();
     let mut tokens = Vec::new();
@@ -1586,8 +1612,7 @@ fn proof_test_tokens(proof: &str) -> Vec<String> {
     let mut i = 0;
     while i < bytes.len() {
         let b = bytes[i];
-        if (b == b'"' || b == b'\'')
-            && (i == 0 || !is_ident_byte(bytes[i - 1]))
+        if opens_quote(bytes, i)
             && let Some(rel) = bytes[i + 1..].iter().position(|&c| c == b)
         {
             let inner = &proof[i + 1..i + 1 + rel];
@@ -1604,46 +1629,78 @@ fn proof_test_tokens(proof: &str) -> Vec<String> {
     tokens
 }
 
+fn read_test_file(path: &Path) -> Option<Vec<u8>> {
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    let file = opts.open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() > MAX_TEST_FILE_BYTES {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    file.take(MAX_TEST_FILE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() as u64 > MAX_TEST_FILE_BYTES || bytes.contains(&0) {
+        return None;
+    }
+    Some(bytes)
+}
+
 fn find_tokens_in_test_files(tree: &Path, remaining: &mut Vec<String>) {
-    fn walk(dir: &Path, prefix: &str, remaining: &mut Vec<String>) {
+    if remaining.is_empty() {
+        return;
+    }
+    let walker = ignore::WalkBuilder::new(tree)
+        .follow_links(false)
+        .hidden(false)
+        .git_ignore(true)
+        .git_global(false)
+        .git_exclude(true)
+        .ignore(false)
+        .parents(false)
+        .require_git(false)
+        .filter_entry(|e| {
+            if e.depth() == 0 {
+                return true;
+            }
+            if e.path_is_symlink() || e.file_type().is_some_and(|t| t.is_symlink()) {
+                return false;
+            }
+            if e.file_type().is_some_and(|t| t.is_dir())
+                && e.file_name()
+                    .to_str()
+                    .is_some_and(|name| SKIP_WALK_DIRS.contains(&name))
+            {
+                return false;
+            }
+            true
+        })
+        .build();
+    for entry in walker.flatten() {
         if remaining.is_empty() {
             return;
         }
-        let Ok(entries) = fs::read_dir(dir) else {
-            return;
+        if entry.depth() == 0
+            || entry.path_is_symlink()
+            || !entry.file_type().is_some_and(|t| t.is_file())
+        {
+            continue;
+        }
+        let Ok(rel) = entry.path().strip_prefix(tree) else {
+            continue;
         };
-        for entry in entries.flatten() {
-            if remaining.is_empty() {
-                return;
-            }
-            let Ok(ft) = entry.file_type() else {
-                continue;
-            };
-            if ft.is_symlink() {
-                continue;
-            }
-            let name = entry.file_name();
-            let name_str = name.to_string_lossy();
-            if ft.is_dir() && SKIP_WALK_DIRS.contains(&name_str.as_ref()) {
-                continue;
-            }
-            let rel = if prefix.is_empty() {
-                name_str.into_owned()
-            } else {
-                format!("{prefix}/{name_str}")
-            };
-            if ft.is_dir() {
-                walk(&entry.path(), &rel, remaining);
-            } else if ft.is_file()
-                && crate::testguard::is_test_path(&rel)
-                && let Ok(bytes) = fs::read(entry.path())
-            {
-                let collapsed = collapse_whitespace(&String::from_utf8_lossy(&bytes));
-                remaining.retain(|tok| !collapsed.contains(tok.as_str()));
-            }
+        let rel = rel.to_string_lossy().replace('\\', "/");
+        if !crate::testguard::is_test_path(&rel) {
+            continue;
+        }
+        if let Some(bytes) = read_test_file(entry.path()) {
+            let collapsed = collapse_whitespace(&String::from_utf8_lossy(&bytes));
+            remaining.retain(|tok| !collapsed.contains(tok.as_str()));
         }
     }
-    walk(tree, "", remaining);
 }
 
 fn missing_named_tests(tree: &Path, rows: &[QaRow]) -> Vec<MissingNamedTests> {
@@ -1696,6 +1753,20 @@ fn missing_named_tests(tree: &Path, rows: &[QaRow]) -> Vec<MissingNamedTests> {
         .collect()
 }
 
+fn sanitize_token(tok: &str) -> String {
+    tok.chars().filter(|c| !c.is_control()).collect()
+}
+
+fn inline_code(text: &str) -> String {
+    let run = text.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+    let fence = "`".repeat(run + 1);
+    if text.starts_with('`') || text.ends_with('`') {
+        format!("{fence} {text} {fence}")
+    } else {
+        format!("{fence}{text}{fence}")
+    }
+}
+
 fn block_missing_tests(
     run: &Run,
     feature_dir: &Path,
@@ -1708,7 +1779,15 @@ fn block_missing_tests(
     let (tree_label, tree_path) = tree;
     let summary = missing
         .iter()
-        .map(|m| format!("{} ({})", m.key, m.tokens.join(", ")))
+        .map(|m| {
+            let toks = m
+                .tokens
+                .iter()
+                .map(|t| sanitize_token(t))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("{} ({toks})", m.key)
+        })
         .collect::<Vec<_>>()
         .join("; ");
     let title = answers::block_title(&format!("Checkpoint {n} names missing test: {summary}"));
@@ -1718,7 +1797,7 @@ fn block_missing_tests(
             let toks = m
                 .tokens
                 .iter()
-                .map(|t| format!("`{t}`"))
+                .map(|t| inline_code(&sanitize_token(t)))
                 .collect::<Vec<_>>()
                 .join(", ");
             format!("`{}` ({toks})", m.key)
@@ -2169,13 +2248,13 @@ mod tests {
 
         assert!(
             proof_test_tokens(
-                "`run` — Postgres CHECK constraints; `ClientMerge` moves notes; PurgeTenantAction; latest_version; exit_code; Test; Testing; test_; it_; the worker's notes and owner's review; \"only three words\""
+                "`run` — Postgres CHECK constraints; `ClientMerge`'s notes survive; **Worker**'s plan; (lane)'s copy; PurgeTenantAction; latest_version; exit_code; Test; Testing; test_; it_; the worker's notes and owner's review; \"only three words\""
             )
             .is_empty()
         );
         assert_eq!(
             proof_test_tokens(
-                "run PendingTrayTimingTest TestRunner test_alpha it_beta \"a stored credential\n  never appears in a response or a log line\" 'one two three four'"
+                "run PendingTrayTimingTest TestRunner test_alpha it_beta \"a stored credential\n  never appears in a response or a log line\" `'one two three four'`"
             ),
             vec![
                 "PendingTrayTimingTest",
@@ -2186,6 +2265,11 @@ mod tests {
                 "one two three four",
             ]
         );
+        assert_eq!(
+            inline_code(&sanitize_token("rejects `null`\x1b[31m in body")),
+            "``rejects `null`[31m in body``"
+        );
+        assert_eq!(inline_code("`leading`"), "`` `leading` ``");
     }
 
     #[test]
@@ -2211,9 +2295,36 @@ mod tests {
             "it('a stored credential\n  never appears in a response or a log line', () => {})",
         )
         .unwrap();
+        fs::write(tmp.path().join(".gitignore"), "spec/ignored/\n").unwrap();
+        fs::create_dir_all(tmp.path().join("spec/ignored")).unwrap();
+        fs::write(
+            tmp.path().join("spec/ignored/IgnoredTest.php"),
+            "class IgnoredTest {}",
+        )
+        .unwrap();
+        fs::write(
+            tmp.path().join("spec/binary_test.bin"),
+            b"\0class BinaryTest {}",
+        )
+        .unwrap();
+        let mut oversized = vec![b' '; (MAX_TEST_FILE_BYTES as usize) + 64];
+        oversized.extend_from_slice(b"class OversizedTest {}");
+        fs::write(tmp.path().join("spec/oversized_test.txt"), oversized).unwrap();
         fs::write(outside.path().join("LinkedTest.php"), "class LinkedTest {}").unwrap();
+        fs::write(
+            outside.path().join("LinkedFileTest.php"),
+            "class LinkedFileTest {}",
+        )
+        .unwrap();
         #[cfg(unix)]
-        std::os::unix::fs::symlink(outside.path(), tmp.path().join("tests")).unwrap();
+        {
+            std::os::unix::fs::symlink(outside.path(), tmp.path().join("tests")).unwrap();
+            std::os::unix::fs::symlink(
+                outside.path().join("LinkedFileTest.php"),
+                tmp.path().join("spec/LinkedFileTest.php"),
+            )
+            .unwrap();
+        }
 
         let row = |k: &str, proof: &str| QaRow {
             key: k.to_string(),
@@ -2225,6 +2336,10 @@ mod tests {
             row("B", "run ModTest"),
             row("C", "run test_only_in_src"),
             row("D", "run LinkedTest"),
+            row("F", "run LinkedFileTest"),
+            row("G", "run IgnoredTest"),
+            row("H", "run BinaryTest"),
+            row("I", "run OversizedTest"),
             row(
                 "E",
                 "run \"a stored credential never appears in a response or a log line\"",
@@ -2232,6 +2347,10 @@ mod tests {
         ];
         let missing = missing_named_tests(tmp.path(), &rows);
         let keys: Vec<&str> = missing.iter().map(|m| m.key.as_str()).collect();
-        assert_eq!(keys, ["A", "B", "C", "D"], "{missing:?}");
+        assert_eq!(
+            keys,
+            ["A", "B", "C", "D", "F", "G", "H", "I"],
+            "{missing:?}"
+        );
     }
 }

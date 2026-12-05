@@ -1739,9 +1739,34 @@ fn settle_checkpoint_orphan(
 ) -> Result<Option<String>> {
     let n = w.checkpoint.unwrap_or(0);
     let repo = run.state().repo.clone();
+    let feature_dir = repo.join(&board.dir);
+    let blocked_before = checkpoint::open_checkpoint_blocks(&feature_dir)?.len();
     let recorded = w.role == "checkpoint" && board.checkpoints.iter().any(|c| c.n >= n);
     let lands = w.role == "fix" || (recorded && checkpoint::orphan_record_holds(run, board, n)?);
     if recorded && !lands && !summary.is_dead() {
+        let open_after = checkpoint::open_checkpoint_blocks(&feature_dir)?;
+        if let Some((id, title)) = open_after.last() {
+            settle(
+                run,
+                w.row_id,
+                &w.session_id,
+                &summary,
+                WorkerOutcome::Blocked,
+            )?;
+            let verb = if open_after.len() > blocked_before {
+                format!("{id} written to log.jsonl: {title}")
+            } else {
+                format!("parked on {id}: {title}")
+            };
+            say(
+                out,
+                &format!(
+                    "checkpoint {n}: worker {} of an earlier driver named a missing test — {verb}",
+                    w.session_id
+                ),
+            )?;
+            return Ok(None);
+        }
         settle(run, w.row_id, &w.session_id, &summary, WorkerOutcome::Done)?;
         say(
             out,

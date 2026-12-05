@@ -376,8 +376,10 @@ fn a_missing_named_test_blocks_and_a_present_one_closes() {
             cp_calls(&fx)[0]["cwd"].as_str().unwrap(),
             &factory::paths::home(),
         );
-        assert!(body.contains(&row_a), "{body}");
-        assert!(body.contains(sentence), "{body}");
+        assert!(
+            body.contains(&format!("`{row_a}` (`{sentence}`)")),
+            "{body}"
+        );
         assert!(body.contains("lane"), "{body}");
         assert!(body.contains(&lane_text), "{body}");
         assert!(
@@ -443,8 +445,10 @@ fn a_missing_named_test_blocks_and_a_present_one_closes() {
             cp_calls(&fx)[0]["cwd"].as_str().unwrap(),
             &factory::paths::home(),
         );
-        assert!(body.contains(&row_a), "{body}");
-        assert!(body.contains("PendingTrayTimingTest"), "{body}");
+        assert!(
+            body.contains(&format!("`{row_a}` (`PendingTrayTimingTest`)")),
+            "{body}"
+        );
         assert!(body.contains("lane"), "{body}");
         assert!(body.contains(&lane_text), "{body}");
         assert!(
@@ -455,11 +459,6 @@ fn a_missing_named_test_blocks_and_a_present_one_closes() {
     {
         let fx = Fixture::new("named-test-ident-hit");
         fx.chain();
-        commit_file(
-            &fx,
-            "tests/Feature/PendingTrayTimingTest.php",
-            "<?php\nclass PendingTrayTimingTest {}\n",
-        );
         let table = proof_table(&[(1, "run PendingTrayTimingTest", "no")]);
         qa_plan(
             &fx,
@@ -469,7 +468,10 @@ fn a_missing_named_test_blocks_and_a_present_one_closes() {
         fx.write_plan(&[
             done(),
             done(),
-            json!({"outcome": "checkpoint"}),
+            json!({
+                "outcome": "checkpoint",
+                "wait_sh": "mkdir -p tests/Feature && printf '<?php\\nclass PendingTrayTimingTest {}\\n' > tests/Feature/PendingTrayTimingTest.php"
+            }),
             done(),
             json!({"outcome": "checkpoint"}),
         ]);
@@ -544,7 +546,11 @@ fn a_missing_named_test_blocks_and_a_present_one_closes() {
         fx.write_plan(&[
             done(),
             done(),
-            json!({"outcome": "checkpoint", "delay_ms": 3000}),
+            json!({
+                "outcome": "checkpoint",
+                "delay_ms": 3000,
+                "wait_sh": "mkdir -p tests/Feature && printf '<?php\\nclass PendingTrayTimingTest {}\\n' > tests/Feature/PendingTrayTimingTest.php"
+            }),
             done(),
             json!({"outcome": "checkpoint"}),
         ]);
@@ -586,8 +592,19 @@ fn a_missing_named_test_blocks_and_a_present_one_closes() {
             &fx.path().display().to_string(),
             &factory::paths::home(),
         );
-        assert!(body.contains(&row_a), "{body}");
-        assert!(body.contains("PendingTrayTimingTest"), "{body}");
+        let log = driver_log(&dir);
+        assert!(log.contains("named a missing test"), "{log}");
+        assert!(!log.contains("the checkpoint runs again"), "{log}");
+        let workers = state(&dir)["workers"].as_array().unwrap().clone();
+        let cp_worker = workers
+            .iter()
+            .find(|w| w["role"] == "checkpoint" && w["checkpoint"] == 1)
+            .expect("checkpoint worker in state.json");
+        assert_eq!(cp_worker["outcome"], "blocked", "{cp_worker:?}");
+        assert!(
+            body.contains(&format!("`{row_a}` (`PendingTrayTimingTest`)")),
+            "{body}"
+        );
         assert!(body.contains("main repo"), "{body}");
         assert!(body.contains(&repo_text), "{body}");
         assert!(
