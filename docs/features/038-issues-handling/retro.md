@@ -42,3 +42,31 @@ Leaks: none the check missed.
 ## Score
 
 4 — every FR shipped as specified with a green gate and polish caught three real but low gaps; the run's cost was dominated by four worker deaths to provider quota, not by the work.
+
+## Numbers
+
+<!-- factory:numbers -->
+| role | workers | own | subagents | weighted | minutes | turns |
+|---|---:|---:|---:|---:|---:|---:|
+| build | 1 | 236329 | 0 | 236329 | 6 | 22 |
+| checkpoint | 1 | 136211 | 0 | 136211 | 1 | 12 |
+| polish | 1 | 416326 | 160567 | 576893 | 7 | 23 |
+| total | 3 | 788865 | 160567 | 949431 | 14 | 57 |
+
+Knobs: build claude:opus/high user · fix claude:opus/high user · checkpoint claude:opus/high user · polish claude:opus/high user · budget 30000000 default · lanes 4 · factory 0.21.3 · claude 2.1.337
+
+Hypothesis: none
+
+quality: gate_red 0 · worker_gate_red 0 · fix_commits 0 · ci_red_rounds 0 · ci_reruns 0 · findings high=0 medium=0 low=6 fixed=3 parked=0 · decisions 2 decide 1 blocks 2
+
+Pack (build): slice 9373 · prd_sections 8573 · log 3956 · outline 10465 · lookup 1115 · contract 3810 · autonomy 10282 · lane_env 200 · inner_loop 191 · total 47965 · start_context 28409
+
+Compared with:
+
+| run | feature | weighted | slices | per slice | lines changed | per line | comment share | id hits |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| 038-20261205-8160 (this run) | 038 | 949431 | 1 | 949431 | 896 | 1060 | 3.0% | 0 |
+| 037-20261205-825e | 037 | 2116920 | 1 | 2116920 | 1303 | 1625 | 0.3% | 0 |
+| 036-20261205-3070 | 036 | 2153162 | 1 | 2153162 | 1385 | 1555 | 0.9% | 0 |
+| 035-20261201-7dde | 035 | 3934606 | 3 | 1311535 | 2719 | 1447 | 1.4% | 0 |
+<!-- /factory:numbers -->
