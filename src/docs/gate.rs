@@ -466,6 +466,9 @@ pub fn run(
                     "usage: factory docs gate set \"<command>\"  ·  factory docs gate set --inner \"<command>\"  ·  factory docs gate set --final \"<command>\"".into(),
                 ));
             }
+            if cmd.contains('\n') || cmd.contains('\r') {
+                return Err(Error::Msg("gate command must be a single line".into()));
+            }
             let key = if flags.inner {
                 "inner"
             } else if flags.final_gate {
@@ -557,15 +560,11 @@ pub fn run(
     }
     let declared = g.declared.as_deref().unwrap_or("");
     if flags.full
-        && let Some(final_cmd) = p.r#final.as_deref()
+        && let Some(final_cmd) = project::final_cmd(root)?
     {
-        if final_cmd.trim().is_empty() {
-            return Err(Error::Msg(
-                "docs/project.toml [docs] final must not be blank".into(),
-            ));
-        }
-        let combined = format!("{} && {}", declared.trim(), final_cmd.trim());
-        let full_status = status(root, Some(&combined));
+        let combined = compose_full(declared, &final_cmd)?;
+        let check_cmd = format!("{} && {}", declared.trim(), final_cmd);
+        let full_status = status(root, Some(&check_cmd));
         say(out, &combined)?;
         if full_status.status != "ok" {
             say(
@@ -580,6 +579,127 @@ pub fn run(
         say(err, &format!("! {}", g.detail.as_deref().unwrap_or("")))?;
     }
     Ok(0)
+}
+
+fn has_unquoted_shell_comment(cmd: &str) -> bool {
+    let bytes = cmd.as_bytes();
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+    for (i, &b) in bytes.iter().enumerate() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if in_single {
+            if b == b'\'' {
+                in_single = false;
+            }
+            continue;
+        }
+        if b == b'\\' {
+            escaped = true;
+            continue;
+        }
+        if in_double {
+            if b == b'"' {
+                in_double = false;
+            }
+            continue;
+        }
+        match b {
+            b'\'' => in_single = true,
+            b'"' => in_double = true,
+            b'#' => {
+                let starts_word = i == 0
+                    || matches!(
+                        bytes[i - 1],
+                        b' ' | b'\t' | b';' | b'&' | b'|' | b'(' | b')'
+                    );
+                if starts_word {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+fn needs_subshell(cmd: &str) -> bool {
+    let bytes = cmd.as_bytes();
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if escaped {
+            escaped = false;
+            i += 1;
+            continue;
+        }
+        if in_single {
+            if b == b'\'' {
+                in_single = false;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'\\' {
+            escaped = true;
+            i += 1;
+            continue;
+        }
+        if in_double {
+            if b == b'"' {
+                in_double = false;
+            }
+            i += 1;
+            continue;
+        }
+        match b {
+            b'\'' => in_single = true,
+            b'"' => in_double = true,
+            b';' => return true,
+            b'|' if bytes.get(i + 1) == Some(&b'|') => return true,
+            b'&' => {
+                let prev = i.checked_sub(1).map(|p| bytes[p]);
+                let next = bytes.get(i + 1).copied();
+                let is_and = prev == Some(b'&') || next == Some(b'&');
+                let is_redir = matches!(prev, Some(b'>' | b'<' | b'|')) || next == Some(b'>');
+                if !is_and && !is_redir {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    false
+}
+
+fn compose_full(gate: &str, final_cmd: &str) -> Result<String> {
+    let gate = gate.trim();
+    let final_cmd = final_cmd.trim();
+    if gate.contains('\n') || gate.contains('\r') {
+        return Err(Error::Msg(
+            "docs/project.toml [docs] gate must be a single line for `--full`".into(),
+        ));
+    }
+    if has_unquoted_shell_comment(gate) {
+        return Err(Error::Msg(
+            "docs/project.toml [docs] gate contains a shell `#` comment and cannot be joined with `final` on one line".into(),
+        ));
+    }
+    let wrap = |s: &str| {
+        if needs_subshell(s) {
+            format!("( {s} )")
+        } else {
+            s.to_string()
+        }
+    };
+    Ok(format!("{} && {}", wrap(gate), wrap(final_cmd)))
 }
 
 #[cfg(test)]
@@ -679,5 +799,37 @@ mod tests {
         assert!(h.present);
         assert_eq!(h.detail.as_deref(), Some("verify-app (1 features mapped)"));
         assert!(!harness(dir(&[]).path()).present);
+    }
+
+    #[test]
+    fn compose_full_keeps_simple_chains_and_guards_shell_hazards() {
+        assert_eq!(
+            compose_full("./gate.sh", "./gate.sh --final").unwrap(),
+            "./gate.sh && ./gate.sh --final"
+        );
+        assert_eq!(
+            compose_full("cargo test 2>&1 && cargo clippy", "cargo mutants").unwrap(),
+            "cargo test 2>&1 && cargo clippy && cargo mutants"
+        );
+        assert_eq!(
+            compose_full("echo \"a; b || c # ok\"", "./final.sh").unwrap(),
+            "echo \"a; b || c # ok\" && ./final.sh"
+        );
+        assert_eq!(
+            compose_full("./gate.sh", "cmd1 || cmd2").unwrap(),
+            "./gate.sh && ( cmd1 || cmd2 )"
+        );
+        assert_eq!(
+            compose_full("cmd1; cmd2", "./final.sh").unwrap(),
+            "( cmd1; cmd2 ) && ./final.sh"
+        );
+        assert_eq!(
+            compose_full("cmd1 &", "./final.sh").unwrap(),
+            "( cmd1 & ) && ./final.sh"
+        );
+        let err = compose_full("./gate.sh # fast", "./final.sh").unwrap_err();
+        assert!(err.to_string().contains('#'), "{err}");
+        let err = compose_full("./gate.sh\necho hi", "./final.sh").unwrap_err();
+        assert!(err.to_string().contains("single line"), "{err}");
     }
 }

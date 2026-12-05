@@ -2917,6 +2917,14 @@ fn a_final_command_runs_only_when_every_slice_is_done() {
         assert_eq!(runs[0]["cmd"], "./gate.sh");
         assert_eq!(runs[1]["cmd"], "./gate.sh");
         assert_eq!(runs[2]["cmd"], FINAL_CMD);
+        let calls = fx.calls();
+        let cp2_call = calls
+            .iter()
+            .find(|c| c["prompt"] == checkpoint(2))
+            .expect("checkpoint 2 call");
+        let (_, cp2_pack) = pack_of(cp2_call);
+        assert!(cp2_pack.contains("gates/2-1.log"), "{cp2_pack}");
+        assert!(!cp2_pack.contains("gates/2-2.log"), "{cp2_pack}");
     }
 
     {
@@ -3002,7 +3010,9 @@ fn a_final_command_runs_only_when_every_slice_is_done() {
         let fx = Fixture::new("cp-final-red-cap");
         fx.chain();
         with_final(&fx);
-        fx.script_gate(&["green", "green", "red", "green", "red", "green", "red"]);
+        fx.script_gate(&[
+            "green", "green", "red", "green", "red", "green", "red", "green",
+        ]);
         fx.write_plan(&[
             done(),
             done(),
@@ -3010,6 +3020,7 @@ fn a_final_command_runs_only_when_every_slice_is_done() {
             done(),
             step("fix"),
             step("fix"),
+            step("checkpoint"),
         ]);
         let dir = start(&fx);
         wait_phase(&fx, &dir, "waiting-owner", 90);
@@ -3042,5 +3053,31 @@ fn a_final_command_runs_only_when_every_slice_is_done() {
             )),
             "{text}"
         );
+
+        let out = factory(&fx, &["answer", "BLOCK-1", "fixed the slow tier by hand"]);
+        assert_eq!(out.status.code(), Some(0), "{}", stdout(&out));
+        wait_phase(&fx, &dir, "finished", 90);
+        let rows = gates(&fx, &dir);
+        assert_eq!(
+            rows_for(&rows, 2),
+            [
+                ("./gate.sh", false, false, 1),
+                (FINAL_CMD, true, false, 2),
+                ("./gate.sh", false, false, 3),
+                (FINAL_CMD, true, false, 4),
+                ("./gate.sh", false, false, 5),
+                (FINAL_CMD, true, false, 6),
+                ("./gate.sh", false, true, 7),
+                (FINAL_CMD, false, false, 8),
+            ]
+        );
+        let cached = of_kind(&dir, "gate_cached");
+        assert_eq!(cached.len(), 1, "{cached:?}");
+        assert_eq!(cached[0]["cmd"], "./gate.sh");
+        let cp2_done: Vec<_> = of_kind(&dir, "checkpoint_done")
+            .into_iter()
+            .filter(|e| e["n"] == 2)
+            .collect();
+        assert_eq!(cp2_done.len(), 1, "{cp2_done:?}");
     }
 }

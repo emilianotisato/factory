@@ -342,14 +342,21 @@ fn read_project(root: &Path, r: &mut Report) -> Option<Option<Project>> {
                         _ => false,
                     },
                     "final" => match v {
-                        T::String(s) if !s.trim().is_empty() => true,
-                        T::String(_) => {
+                        T::String(s) if s.trim().is_empty() => {
                             r.err(
                                 "E-PROJECT-INVALID",
                                 format!("docs/project.toml [docs] final = {v} must not be blank"),
                             );
                             false
                         }
+                        T::String(s) if s.contains('\n') || s.contains('\r') => {
+                            r.err(
+                                "E-PROJECT-INVALID",
+                                "docs/project.toml [docs] final must be a single line".to_string(),
+                            );
+                            false
+                        }
+                        T::String(_) => true,
                         _ => false,
                     },
                     _ => matches!(v, T::String(_)),
@@ -391,7 +398,7 @@ fn read_project(root: &Path, r: &mut Report) -> Option<Option<Project>> {
                 let already_reported = (k.as_str() == "gate_memory_max"
                     && matches!(v, toml::Value::String(s) if crate::memcap::normalize_limit(s).is_err()))
                     || (k.as_str() == "final"
-                        && matches!(v, toml::Value::String(s) if s.trim().is_empty()));
+                        && matches!(v, toml::Value::String(s) if s.trim().is_empty() || s.contains('\n') || s.contains('\r')));
                 if !already_reported {
                     r.err(
                         "E-PROJECT-INVALID",

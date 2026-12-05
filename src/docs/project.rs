@@ -104,6 +104,45 @@ pub fn load(root: &Path) -> Result<Option<Project>> {
     }))
 }
 
+/// Read `[docs] final`, failing closed on non-string, blank, or multiline values.
+pub fn final_cmd(root: &Path) -> Result<Option<String>> {
+    let p = path(root);
+    let text = match fs::read_to_string(&p) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(io(format!("read {}", p.display()))(e)),
+    };
+    let table: toml::Table = text.parse().map_err(|source| Error::Toml {
+        what: format!("read {}", p.display()),
+        source,
+    })?;
+    let Some(toml::Value::Table(docs)) = table.get("docs") else {
+        return Ok(None);
+    };
+    let Some(v) = docs.get("final") else {
+        return Ok(None);
+    };
+    match v {
+        toml::Value::String(s) => {
+            if s.contains('\n') || s.contains('\r') {
+                return Err(Error::Msg(
+                    "docs/project.toml [docs] final must be a single line".into(),
+                ));
+            }
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                return Err(Error::Msg(
+                    "docs/project.toml [docs] final must not be blank".into(),
+                ));
+            }
+            Ok(Some(trimmed.to_string()))
+        }
+        other => Err(Error::Msg(format!(
+            "docs/project.toml [docs] final = {other} is not a string"
+        ))),
+    }
+}
+
 /// `seed = []` is a declaration, so `Some` of nothing; an absent key is `None`.
 pub fn seed(root: &Path) -> Result<Option<Vec<String>>> {
     let p = path(root);
@@ -171,7 +210,18 @@ pub fn set(root: &Path, key: &str, value: Option<&toml::Value>) -> Result<()> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(e) => return Err(io(format!("read {}", p.display()))(e)),
     };
-    let line = value.map(|v| format!("{key} = {v}"));
+    let line = match value {
+        Some(v) => {
+            let rendered = format!("{key} = {v}");
+            if rendered.contains('\n') || rendered.contains('\r') {
+                return Err(Error::Msg(format!(
+                    "docs/project.toml [docs] {key} must be a single line"
+                )));
+            }
+            Some(rendered)
+        }
+        None => None,
+    };
     write_atomic(&p, &edit(&text, key, line.as_deref()))
 }
 
@@ -357,5 +407,40 @@ mod tests {
         set(d.path(), "framework", Some(&toml::Value::Integer(3))).unwrap();
         let text = fs::read_to_string(path(d.path())).unwrap();
         assert_eq!(text, "[run]\nbudget = 5\n\n[docs]\nframework = 3\n");
+    }
+
+    #[test]
+    fn multiline_values_are_rejected_and_final_cmd_fails_closed() {
+        let d = repo(SHARED);
+        let before = fs::read_to_string(path(d.path())).unwrap();
+        let err = set(
+            d.path(),
+            "final",
+            Some(&toml::Value::String("echo ok\n[lanes]\nseed = []".into())),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("single line"), "{err}");
+        assert_eq!(fs::read_to_string(path(d.path())).unwrap(), before);
+        assert_eq!(final_cmd(d.path()).unwrap(), None);
+
+        let d = repo("[docs]\nframework = 3\nfinal = \"  ./mutate.sh  \"\n");
+        assert_eq!(final_cmd(d.path()).unwrap().as_deref(), Some("./mutate.sh"));
+
+        for (raw, want) in [
+            (
+                "[docs]\nframework = 3\nfinal = \"   \"\n",
+                "must not be blank",
+            ),
+            ("[docs]\nframework = 3\nfinal = \"a\\nb\"\n", "single line"),
+            ("[docs]\nframework = 3\nfinal = 1\n", "is not a string"),
+            (
+                "[docs]\nframework = 3\nfinal = [\"a\"]\n",
+                "is not a string",
+            ),
+        ] {
+            let d = repo(raw);
+            let err = final_cmd(d.path()).unwrap_err();
+            assert!(err.to_string().contains(want), "{raw:?} -> {err}");
+        }
     }
 }

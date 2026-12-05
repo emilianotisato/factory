@@ -137,6 +137,7 @@ pub fn run(
             ran_red_gate = true;
             Err((gate.as_str(), gate_result))
         } else if let Some(ref fcmd) = final_cmd {
+            run.reload()?;
             if run.state().stop_requested {
                 return Ok(Outcome::Stopped);
             }
@@ -2421,6 +2422,62 @@ mod tests {
             keys,
             ["A", "B", "C", "D", "F", "G", "H", "I"],
             "{missing:?}"
+        );
+    }
+
+    #[test]
+    fn reds_in_a_row_counts_gate_cached_per_command_and_legacy_empty_cmd() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("run");
+        let mut run = Run::create(&dir, tmp.path(), "001", Some("feat/x".into()), 1).unwrap();
+        run.emit(EventKind::GateCached {
+            n: 1,
+            attempt: 1,
+            cmd: String::new(),
+            red: true,
+            log: "gates/1-1.log".into(),
+        })
+        .unwrap();
+        assert_eq!(
+            reds_in_a_row(&run, 1, "./gate.sh", "./gate.sh").unwrap(),
+            (1, 0)
+        );
+        assert_eq!(
+            reds_in_a_row(&run, 1, "./gate.sh --final", "./gate.sh").unwrap(),
+            (0, 0)
+        );
+
+        run.emit(EventKind::GateCached {
+            n: 1,
+            attempt: 2,
+            cmd: "./gate.sh --final".into(),
+            red: true,
+            log: "gates/1-2.log".into(),
+        })
+        .unwrap();
+        run.emit(EventKind::GateCached {
+            n: 1,
+            attempt: 3,
+            cmd: "./gate.sh".into(),
+            red: false,
+            log: "gates/1-3.log".into(),
+        })
+        .unwrap();
+        run.emit(EventKind::GateCached {
+            n: 1,
+            attempt: 4,
+            cmd: "./gate.sh --final".into(),
+            red: true,
+            log: "gates/1-4.log".into(),
+        })
+        .unwrap();
+        assert_eq!(
+            reds_in_a_row(&run, 1, "./gate.sh", "./gate.sh").unwrap(),
+            (0, 0)
+        );
+        assert_eq!(
+            reds_in_a_row(&run, 1, "./gate.sh --final", "./gate.sh").unwrap(),
+            (2, 0)
         );
     }
 }

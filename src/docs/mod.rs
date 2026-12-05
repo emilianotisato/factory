@@ -86,16 +86,7 @@ impl Docs {
     }
 
     pub fn gate_final(&self) -> Result<Option<String>> {
-        let Some(cmd) = self.project()?.r#final else {
-            return Ok(None);
-        };
-        let trimmed = cmd.trim();
-        if trimmed.is_empty() {
-            return Err(Error::Msg(
-                "docs/project.toml [docs] final must not be blank".into(),
-            ));
-        }
-        Ok(Some(trimmed.to_string()))
+        project::final_cmd(&self.root)
     }
 
     pub fn gate_inner(&self) -> Result<String> {
