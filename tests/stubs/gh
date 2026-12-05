@@ -59,6 +59,12 @@ const flag = (name) => {
   const i = argv.indexOf(name)
   return i >= 0 ? argv[i + 1] : undefined
 }
+// `pr <verb> --body-file <path>` keeps the body as sent, in $FACTORY_STUB_DIR/pr-<verb>-body.md.
+if (stubDir && a === 'pr' && flag('--body-file') && flag('--body-file') !== '-') {
+  try {
+    fs.copyFileSync(flag('--body-file'), path.join(stubDir, `pr-${b}-body.md`))
+  } catch {}
+}
 const scenarioLines = (name) => {
   const p = path.join(process.cwd(), 'scenario', name)
   return fs.existsSync(p) ? fs.readFileSync(p, 'utf8').split('\n').map((l) => l.trim()).filter(Boolean) : []

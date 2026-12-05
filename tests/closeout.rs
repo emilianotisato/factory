@@ -2808,3 +2808,82 @@ fn unified_land_lane_handles_checkpoint_polish_conflicts_and_claim_kill_recovery
         );
     }
 }
+
+fn set_prd_closes(fx: &Fixture, line: &str) {
+    let p = fx.path().join(FEATURE_DIR).join("prd.md");
+    let text = fs::read_to_string(&p).unwrap();
+    let end = text.find("\n---\n").expect("frontmatter close");
+    let mut text = text;
+    text.insert_str(end, &format!("\n{line}"));
+    fs::write(&p, text).unwrap();
+    fx.git(&["add", "-A"]);
+    fx.git(&["commit", "-q", "-m", "chore: link issues"]);
+}
+
+fn sent_body(fx: &Fixture, verb: &str) -> String {
+    fs::read_to_string(fx.stub_dir().join(format!("pr-{verb}-body.md"))).unwrap()
+}
+
+fn assert_closes_once(body: &str) {
+    for line in ["Closes #38\n", "Closes #39\n"] {
+        assert_eq!(body.matches(line).count(), 1, "{line:?} in:\n{body}");
+    }
+}
+
+#[test]
+fn open_pr_injects_closes_lines_on_create_fallback_and_resume_edit() {
+    let fx = Fixture::new("closeout-closes-resume");
+    fx.chain();
+    set_prd_closes(&fx, "closes: [38, 39]");
+    fx.script_ci(&["flaky:test", "flaky:test"]);
+    fx.write_plan(&plan_with(&[step("polish")]));
+    let dir = start(&fx);
+    wait_block(&fx, &dir, 90);
+    wait_phase(&fx, &dir, "waiting-owner", 30);
+    assert_eq!(gh_calls(&fx, "pr create").len(), 1, "{:?}", fx.gh_log());
+    assert!(gh_calls(&fx, "pr edit").is_empty());
+    let body_path = dir.join("pr-body.md");
+    let body = fs::read_to_string(&body_path).unwrap();
+    assert!(body.contains("Stub PR body"), "{body}");
+    assert_closes_once(&body);
+    assert_closes_once(&sent_body(&fx, "create"));
+
+    let stripped: String = body
+        .lines()
+        .filter(|l| !l.starts_with("Closes #"))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    assert!(!stripped.contains("Closes #"), "{stripped}");
+    fs::write(&body_path, &stripped).unwrap();
+    answer(&fx, "BLOCK-1", "rerun it once more");
+    wait_phase(&fx, &dir, "finished", 60);
+    assert_eq!(gh_calls(&fx, "pr create").len(), 1, "{:?}", fx.gh_log());
+    assert!(!gh_calls(&fx, "pr edit").is_empty(), "{:?}", fx.gh_log());
+    assert_closes_once(&fs::read_to_string(&body_path).unwrap());
+    assert_closes_once(&sent_body(&fx, "edit"));
+
+    let fx = Fixture::new("closeout-closes-fallback");
+    fx.chain();
+    set_prd_closes(&fx, "closes: [38, 39]");
+    fx.write_plan(&plan_with(&[
+        json!({"outcome": "polish", "skip": ["body"]}),
+    ]));
+    let dir = start(&fx);
+    wait_phase(&fx, &dir, "finished", 90);
+    assert_eq!(gh_calls(&fx, "pr create").len(), 1, "{:?}", fx.gh_log());
+    let body = fs::read_to_string(dir.join("pr-body.md")).unwrap();
+    assert!(body.starts_with("**Template stand-in:**"), "{body}");
+    assert_closes_once(&body);
+    assert_closes_once(&sent_body(&fx, "create"));
+
+    let fx = Fixture::new("closeout-closes-none");
+    fx.chain();
+    fx.write_plan(&plan_with(&[step("polish")]));
+    let dir = start(&fx);
+    wait_phase(&fx, &dir, "finished", 90);
+    assert_eq!(gh_calls(&fx, "pr create").len(), 1, "{:?}", fx.gh_log());
+    let body = fs::read_to_string(dir.join("pr-body.md")).unwrap();
+    assert!(body.contains("Stub PR body"), "{body}");
+    assert!(!body.contains("Closes #"), "{body}");
+    assert!(!sent_body(&fx, "create").contains("Closes #"));
+}

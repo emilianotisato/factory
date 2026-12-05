@@ -97,3 +97,14 @@ fn docs_steer_upgrades_not_post_merge_cargo_install() {
     assert!(readme.contains("factory upgrade --edge"));
     assert!(!readme.contains("takes the source build for a release install"));
 }
+
+#[test]
+fn factory_repo_agent_docs_wire_github_issues_inbox_and_closes() {
+    for file in ["AGENTS.md", "CLAUDE.md"] {
+        let text = read(file);
+        assert!(text.contains("factory upstream pull"), "{file}");
+        assert!(text.contains("closes:"), "{file}");
+        assert!(text.contains("--drop"), "{file}");
+    }
+    assert!(read("CLAUDE.md").contains("/reflect"));
+}

@@ -7,8 +7,6 @@ use std::path::{Path, PathBuf};
 
 use clap::{Args, Subcommand};
 
-use crate::commit;
-use crate::docs::{ideas, scaffold};
 use crate::upstream::{self, Draft, REPO};
 use crate::{Error, Result, ci, paths, worker};
 
@@ -30,32 +28,19 @@ pub enum UpstreamVerb {
         #[arg(long)]
         hash: Option<String>,
     },
-    /// List open issues on the factory repo and triage them into ideas
+    /// List open issues on the factory repo, or drop ones not planned
     Pull(PullArgs),
 }
 
 #[derive(Args, Debug, Clone)]
 pub struct PullArgs {
-    #[arg(long, conflicts_with_all = ["idea", "fold", "drop"])]
+    #[arg(long, conflicts_with = "drop")]
     pub json: bool,
     #[arg(
         long,
         value_name = "NUMBER",
-        conflicts_with_all = ["json", "fold", "drop"]
-    )]
-    pub idea: Option<u64>,
-    #[arg(
-        long,
-        num_args = 2,
-        value_names = ["NUMBER", "IDEA_ID"],
-        conflicts_with_all = ["json", "idea", "drop"]
-    )]
-    pub fold: Option<Vec<String>>,
-    #[arg(
-        long,
-        value_name = "NUMBER",
         requires = "because",
-        conflicts_with_all = ["json", "idea", "fold"]
+        conflicts_with = "json"
     )]
     pub drop: Option<u64>,
     #[arg(long, value_name = "REASON", requires = "drop")]
@@ -158,12 +143,6 @@ fn post(
 }
 
 fn pull(repo: &Path, args: &PullArgs, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32> {
-    if let Some(number) = args.idea {
-        return pull_idea(repo, number, out, err);
-    }
-    if let Some(parts) = &args.fold {
-        return pull_fold(repo, parts, out, err);
-    }
     if let Some(number) = args.drop {
         let because = args.because.as_deref().unwrap_or("");
         return pull_drop(repo, number, because, out, err);
@@ -184,102 +163,6 @@ fn pull_list(repo: &Path, json: bool, out: &mut dyn Write) -> Result<i32> {
             say(out, &format!("#{}  {}  {}", i.number, i.title, i.url))?;
         }
     }
-    Ok(0)
-}
-
-fn require_ideas_dir(repo: &Path, err: &mut dyn Write) -> Result<()> {
-    if repo.join(ideas::DIR).is_dir() {
-        return Ok(());
-    }
-    writeln!(
-        err,
-        "factory upstream pull needs {} in this checkout",
-        ideas::DIR
-    )
-    .map_err(crate::error::io("write stderr"))?;
-    Err(Error::Msg(format!("{} missing", ideas::DIR)))
-}
-
-fn pull_idea(repo: &Path, number: u64, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32> {
-    if require_ideas_dir(repo, err).is_err() {
-        return Ok(1);
-    }
-    let issue = upstream::view_issue(repo, number)?;
-    let idea = ideas::Idea {
-        title: issue.title.clone(),
-        state: "open".into(),
-        added: scaffold::today(),
-        origin: Some(issue.url.clone()),
-        retrigger: None,
-        priority: None,
-        body: issue.body.clone(),
-    };
-    let id = ideas::add(repo, &idea)?;
-    let rel = format!("{}/{}.md", ideas::DIR, id);
-    let commit_msg = format!("docs: add idea {id} from #{number}");
-    match commit::commit(repo, std::slice::from_ref(&rel), &commit_msg) {
-        Ok(None) => {
-            let _ = fs::remove_file(repo.join(&rel));
-            return Err(Error::Msg(format!(
-                "commit refused: nothing staged for {rel}"
-            )));
-        }
-        Ok(Some(_)) => {}
-        Err(e) => {
-            let _ = fs::remove_file(repo.join(&rel));
-            return Err(e);
-        }
-    }
-    upstream::comment_issue(repo, number, &format!("Tracked as `{rel}`."))?;
-    upstream::close_issue(repo, number, "completed")?;
-    say(out, &format!("{rel} tracks #{number}"))?;
-    Ok(0)
-}
-
-fn pull_fold(
-    repo: &Path,
-    parts: &[String],
-    out: &mut dyn Write,
-    err: &mut dyn Write,
-) -> Result<i32> {
-    let number: u64 = parts[0]
-        .parse()
-        .map_err(|_| Error::Msg(format!("issue number {:?} is not a number", parts[0])))?;
-    let idea_id = &parts[1];
-    if require_ideas_dir(repo, err).is_err() {
-        return Ok(1);
-    }
-    let (id, rel) = ideas::locate(repo, idea_id)?;
-    let issue = upstream::view_issue(repo, number)?;
-    let path = repo.join(&rel);
-    let prev = fs::read_to_string(&path).map_err(crate::error::io(format!("read {}", rel)))?;
-    let today = scaffold::today();
-    let section = format!(
-        "\n## From #{number} ({}) ({today})\n\n### {}\n\n{}\n",
-        issue.url,
-        issue.title.trim(),
-        issue.body.trim()
-    );
-    let mut next = prev.trim_end().to_string();
-    next.push_str(&section);
-    fs::write(&path, &next).map_err(crate::error::io(format!("write {}", rel)))?;
-    let commit_msg = format!("docs: fold #{number} into idea {id}");
-    match commit::commit(repo, std::slice::from_ref(&rel), &commit_msg) {
-        Ok(None) => {
-            fs::write(&path, &prev).map_err(crate::error::io(format!("write {}", rel)))?;
-            return Err(Error::Msg(format!(
-                "commit refused: nothing staged for {rel}"
-            )));
-        }
-        Ok(Some(_)) => {}
-        Err(e) => {
-            fs::write(&path, &prev).map_err(crate::error::io(format!("write {}", rel)))?;
-            return Err(e);
-        }
-    }
-    upstream::comment_issue(repo, number, &format!("Folded into `{rel}`."))?;
-    upstream::close_issue(repo, number, "completed")?;
-    say(out, &format!("folded #{number} into {rel}"))?;
     Ok(0)
 }
 

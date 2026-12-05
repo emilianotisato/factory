@@ -229,28 +229,6 @@ pub fn list_open(repo: &Path) -> Result<Vec<PulledIssue>> {
         .map_err(|e| Error::Msg(format!("gh printed no issue list: {e}")))
 }
 
-pub fn view_issue(repo: &Path, number: u64) -> Result<PulledIssue> {
-    let cmd = format!("gh issue view {number} --repo {REPO}");
-    let num = number.to_string();
-    let out = ci::gh(
-        repo,
-        &[
-            "issue",
-            "view",
-            &num,
-            "--repo",
-            REPO,
-            "--json",
-            "number,title,body,url",
-        ],
-    )?;
-    if !out.ok() {
-        return Err(gh_fail(&cmd, &out));
-    }
-    serde_json::from_str(&out.stdout)
-        .map_err(|e| Error::Msg(format!("gh printed no issue view: {e}")))
-}
-
 pub fn comment_issue(repo: &Path, number: u64, body: &str) -> Result<()> {
     let cmd = format!("gh issue comment {number} --repo {REPO}");
     let num = number.to_string();
