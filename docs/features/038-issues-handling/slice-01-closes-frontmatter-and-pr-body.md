@@ -9,6 +9,8 @@
 - Seen red once each: `closes_frontmatter_validates_positive_unique_issue_numbers` failed with `expected invalid for closes: 38: []` with the `closes` check disabled; `closes_body_appends_missing_closing_lines_idempotently_with_boundaries` failed `left == right` (body without `Closes #38\nCloses #39`) with `closes_body` stubbed to return `text`; `open_pr_injects_closes_lines_on_create_fallback_and_resume_edit` failed with `"Closes #38\n"` count 0 in `pr-body.md` with the `ensure_closes` call removed. All green once restored.
 - Integration test drives three fixture runs: polish body + flaky-twice CI block, strip `Closes #` lines, answer → resume `pr edit` re-injects; fallback body (`skip: body`); and no `closes` → no `Closes #` line.
 - Deviations: none. FR-1 and FR-2 Prove rows are left for the checkpoint.
+- Checkpoint 1 evidence — FR-1: cp-1/FR-1/gate-transcript.txt
+- Checkpoint 1 evidence — FR-2: cp-1/FR-2/gate-transcript.txt
 
 **Slice**: Adds optional `closes: [N, ...]` validation to `factory docs check`, adds `prd_closes` and `closes_body` / `ensure_closes` to `src/closeout.rs`, and wires `ensure_closes` into `open_pr` before both `gh pr create` and `gh pr edit` so PR bodies deterministically carry standalone `Closes #N` lines. Leaves `factory upstream pull` and repo agent docs (`AGENTS.md` / `CLAUDE.md`) to Slice 02.
 

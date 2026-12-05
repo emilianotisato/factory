@@ -11,6 +11,8 @@
   - `factory_repo_agent_docs_wire_github_issues_inbox_and_closes`: panicked at `tests/release.rs:105:9` (`AGENTS.md` lacked `factory upstream pull` before edits).
   - `docs_steer_upgrades_not_post_merge_cargo_install`: panicked at `tests/release.rs:93:9` (`assertion failed: text.contains("factory upgrade --edge")` when `--edge` was temporarily removed from `AGENTS.md`).
 - Deviations: none.
+- Checkpoint 1 evidence — FR-3: cp-1/FR-3/gate-transcript.txt
+- Checkpoint 1 evidence — FR-4: cp-1/FR-4/gate-transcript.txt
 
 **Slice**: Removes `--idea` and `--fold` (and the now-dead `view_issue` helper) from `factory upstream pull` while keeping list, `--json`, `--drop --because`, and `FACTORY_BOARD` refusal; updates the authorized pre-existing integration test; and wires this repo's `AGENTS.md` and `CLAUDE.md` to treat open GitHub issues (`factory upstream pull`) as the upstream inbox alongside `factory docs status` and `docs/ideas/` (and syncs `/reflect` into `CLAUDE.md`). Leaves `closes:` frontmatter validation and `closeout.rs` PR-body injection to Slice 01.
 
