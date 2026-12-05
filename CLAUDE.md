@@ -4,6 +4,7 @@ The `factory` CLI, built and dogfooded in this repo. `.claude/skills/` links int
 
 - **Tests read fixtures, never this repo's live `docs/`.** A test that counts `docs/ideas` or the index goes red on any docs commit.
 - **After a merge, run `factory upgrade`** (or `factory upgrade --edge` for the latest rolling `main` build). Use `cargo install --path . --locked` only when testing unmerged local changes; lanes still run the installed binary.
+- **Open GitHub issues (`factory upstream pull` / `factory upstream pull --json`) are the upstream inbox** alongside `factory docs status` and `docs/ideas/` — check all three when asked what to work on next. Keep issues open on GitHub (do not download them into `docs/ideas/`); when a PRD absorbs issues, list their numbers in `closes: [N, ...]` frontmatter so the PR closes them on merge. Drop invalid or duplicate issues with `factory upstream pull --drop <N> --because "…"`.
 
 # Product Docs Convention
 
@@ -13,4 +14,4 @@ The `factory` CLI, built and dogfooded in this repo. `.claude/skills/` links int
 - **`docs/features` and `docs/archive` are history**: the code, `docs/reference` and `docs/decisions.md` win.
 - **Slice, don't fatten** one doc past an agent's context budget. Loose ideas go one file each in `docs/ideas/` (`factory docs idea add`).
 - **The gate is `gate` under `[docs]` in `docs/project.toml`** and `factory docs gate` prints it. It is the one command that proves a change is done. Every slice's Verify task runs it.
-- **The skills** `/prd`, `/slice`, `/deliver`, `/polish`, `/gate`, `/harness`, `/harvest`, `/prune` and `/ux` live in `.claude/skills/`, written by `factory init`. `factory docs doctor` says whether they are current.
+- **The skills** `/prd`, `/slice`, `/deliver`, `/polish`, `/gate`, `/harness`, `/harvest`, `/reflect`, `/prune` and `/ux` live in `.claude/skills/`, written by `factory init`. `factory docs doctor` says whether they are current.

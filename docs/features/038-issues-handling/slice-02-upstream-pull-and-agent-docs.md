@@ -3,7 +3,14 @@
 **Source**: [`prd.md`](prd.md) → §5 (FR-3), §6 (FR-4), §8 (QA plan). **Depends on**: — (independent of Slice 01; touches only `src/cli/upstream.rs`, `src/upstream.rs`, `tests/upstream_hardening.rs`, `AGENTS.md`, `CLAUDE.md`, and `tests/release.rs`).
 **Created**: 2026-12-05
 
-**Progress**: _(written as it lands — what was built, the gate numbers, what a review caught)_
+**Progress**:
+- Built: removed `--idea` and `--fold` from `PullArgs`, simplified `pull`, deleted `pull_idea`, `pull_fold`, `require_ideas_dir`, and unused `crate::commit` / `crate::docs::{ideas, scaffold}` imports, and updated `UpstreamVerb::Pull` doc comment in `src/cli/upstream.rs`; deleted dead `pub fn view_issue` from `src/upstream.rs`; updated `upstream_pull_lists_and_triages_issues_to_idea_fold_and_drop` in `tests/upstream_hardening.rs` (keeping the function name and `install_pull_gh_stub` untouched) to assert `--idea 42` and `--fold 43 seed` exit non-zero without invoking `gh` while preserving list, `--json`, `--drop --because`, and `FACTORY_BOARD` assertions; added the GitHub issues inbox and `closes:` bullet under `# factory` in `AGENTS.md` and `CLAUDE.md`, synced `/reflect` into `CLAUDE.md`, and added `factory_repo_agent_docs_wire_github_issues_inbox_and_closes` in `tests/release.rs` (`AD-1`).
+- Inner loop: 1 run, 1 red (4 min) — caught: `tests/worker.rs` (`a_worker_pushes_nowhere_through_the_git_push_off_env` and `worker_env_strips_pat_disables_autocorrect_and_blocks_explicit_pushurl`) hit the parent factory worker's `git` push-blocking shim; `cargo fmt`, `cargo clippy --all-targets -- -D warnings`, all 557 unit tests, doc-tests, and every other integration test suite (`tests/upstream_hardening`, `tests/release`, etc.) passed.
+- Deliberate reds verified:
+  - `upstream_pull_lists_and_triages_issues_to_idea_fold_and_drop`: panicked at `tests/upstream_hardening.rs:354:5` (`!idea.status.success()` failed because unmodified `factory upstream pull --idea 42` exited 0 and printed `docs/ideas/2026-12-05-track-me.md tracks #42`).
+  - `factory_repo_agent_docs_wire_github_issues_inbox_and_closes`: panicked at `tests/release.rs:105:9` (`AGENTS.md` lacked `factory upstream pull` before edits).
+  - `docs_steer_upgrades_not_post_merge_cargo_install`: panicked at `tests/release.rs:93:9` (`assertion failed: text.contains("factory upgrade --edge")` when `--edge` was temporarily removed from `AGENTS.md`).
+- Deviations: none.
 
 **Slice**: Removes `--idea` and `--fold` (and the now-dead `view_issue` helper) from `factory upstream pull` while keeping list, `--json`, `--drop --because`, and `FACTORY_BOARD` refusal; updates the authorized pre-existing integration test; and wires this repo's `AGENTS.md` and `CLAUDE.md` to treat open GitHub issues (`factory upstream pull`) as the upstream inbox alongside `factory docs status` and `docs/ideas/` (and syncs `/reflect` into `CLAUDE.md`). Leaves `closes:` frontmatter validation and `closeout.rs` PR-body injection to Slice 01.
 

@@ -350,62 +350,14 @@ fn upstream_pull_lists_and_triages_issues_to_idea_fold_and_drop() {
     assert_eq!(parsed.as_array().unwrap().len(), 3);
 
     fs::write(&argv_log, "").unwrap();
-    fs::write(&stdin_log, "").unwrap();
     let idea = factory_pull(&fx, &gh_path, &["--idea", "42"], &[]);
-    assert_eq!(idea.status.code(), Some(0), "{}", stdout(&idea));
-    let ideas_dir = fx.path().join("docs/ideas");
-    let created = fs::read_dir(&ideas_dir)
-        .unwrap()
-        .filter_map(|e| e.ok())
-        .map(|e| e.file_name().to_string_lossy().into_owned())
-        .find(|n| n.starts_with("20") && n.contains("track-me"))
-        .expect("new idea file");
-    let idea_text = fs::read_to_string(ideas_dir.join(&created)).unwrap();
-    assert!(idea_text.contains("github.com/emilianotisato/factory/issues/42"));
-    let status = fx
-        .command("git")
-        .current_dir(fx.path())
-        .args(["status", "--porcelain"])
-        .output()
-        .unwrap();
-    assert!(status.status.success());
-    assert!(stdout(&status).trim().is_empty(), "{}", stdout(&status));
-    let argv = fs::read_to_string(&argv_log).unwrap();
-    assert!(argv.contains("issue comment 42"));
-    assert!(argv.contains("--body-file -"));
-    assert!(!argv.contains("Tracked as"));
-    let body = fs::read_to_string(&stdin_log).unwrap();
-    assert!(body.contains("Tracked as `docs/ideas/"));
-    assert!(argv.contains("issue close 42"));
-    assert!(argv.contains("completed"));
+    assert!(!idea.status.success(), "{}", stdout(&idea));
+    assert!(fs::read_to_string(&argv_log).unwrap().is_empty());
 
-    let fold_id = "2026-01-01-seed-idea";
-    let fold_rel = format!("docs/ideas/{fold_id}.md");
-    fs::write(
-        fx.path().join(&fold_rel),
-        "---\ntitle: Seed\nstate: open\nadded: 2026-01-01\n---\n\nseed body\n",
-    )
-    .unwrap();
-    fx.git(&["add", &fold_rel]);
-    fx.git(&["commit", "-q", "-m", "chore: seed idea"]);
     fs::write(&argv_log, "").unwrap();
-    fs::write(&stdin_log, "").unwrap();
-    let fold = factory_pull(&fx, &gh_path, &["--fold", "43", fold_id], &[]);
-    assert_eq!(fold.status.code(), Some(0), "{}", stdout(&fold));
-    let folded = fs::read_to_string(fx.path().join(&fold_rel)).unwrap();
-    assert!(folded.contains("## From #43"));
-    assert!(folded.contains("Fold me"));
-    assert!(folded.contains("Body forty-three"));
-    let status = fx
-        .command("git")
-        .current_dir(fx.path())
-        .args(["status", "--porcelain"])
-        .output()
-        .unwrap();
-    assert!(stdout(&status).trim().is_empty(), "{}", stdout(&status));
-    let argv = fs::read_to_string(&argv_log).unwrap();
-    assert!(body_comment(&argv, &stdin_log, "43", "Folded into"));
-    assert!(argv.contains("issue close 43"));
+    let fold = factory_pull(&fx, &gh_path, &["--fold", "43", "seed"], &[]);
+    assert!(!fold.status.success(), "{}", stdout(&fold));
+    assert!(fs::read_to_string(&argv_log).unwrap().is_empty());
 
     fs::write(&argv_log, "").unwrap();
     fs::write(&stdin_log, "").unwrap();
@@ -442,42 +394,6 @@ fn upstream_pull_lists_and_triages_issues_to_idea_fold_and_drop() {
     let in_run = factory_pull(&fx, &gh_path, &[], &[("FACTORY_BOARD", "016-001")]);
     assert_eq!(in_run.status.code(), Some(1), "{}", stdout(&in_run));
     assert!(stdout(&in_run).contains("never runs inside a run"));
-    assert!(fs::read_to_string(&argv_log).unwrap().is_empty());
-
-    let bare = fx.path().parent().unwrap().join("no-ideas-repo");
-    fs::create_dir_all(&bare).unwrap();
-    let git = |args: &[&str]| {
-        let o = fx
-            .command("git")
-            .current_dir(&bare)
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(o.status.success(), "{}", stdout(&o));
-    };
-    git(&["init", "-q"]);
-    git(&[
-        "-c",
-        "user.name=t",
-        "-c",
-        "user.email=t@t",
-        "commit",
-        "--allow-empty",
-        "-qm",
-        "init",
-    ]);
-    fs::write(&argv_log, "").unwrap();
-    let no_ideas = fx
-        .command(BIN)
-        .current_dir(&bare)
-        .env("PATH", &gh_path)
-        .env_remove("FACTORY_BOARD")
-        .args(["upstream", "pull", "--idea", "42"])
-        .output()
-        .unwrap();
-    assert_eq!(no_ideas.status.code(), Some(1), "{}", stdout(&no_ideas));
-    assert!(stdout(&no_ideas).contains("docs/ideas"));
     assert!(fs::read_to_string(&argv_log).unwrap().is_empty());
 }
 

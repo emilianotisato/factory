@@ -4,6 +4,7 @@ The `factory` CLI, built and dogfooded in this repo. `.claude/skills/` links int
 
 - **Tests read fixtures, never this repo's live `docs/`.** A test that counts `docs/ideas` or the index goes red on any docs commit.
 - **After a merge, run `factory upgrade`** (or `factory upgrade --edge` for the latest rolling `main` build). Use `cargo install --path . --locked` only when testing unmerged local changes; lanes still run the installed binary.
+- **Open GitHub issues (`factory upstream pull` / `factory upstream pull --json`) are the upstream inbox** alongside `factory docs status` and `docs/ideas/` — check all three when asked what to work on next. Keep issues open on GitHub (do not download them into `docs/ideas/`); when a PRD absorbs issues, list their numbers in `closes: [N, ...]` frontmatter so the PR closes them on merge. Drop invalid or duplicate issues with `factory upstream pull --drop <N> --because "…"`.
 
 # Product Docs Convention
 
