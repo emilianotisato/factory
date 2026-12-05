@@ -43,3 +43,31 @@ Written by `/deliver` in the closeout commit, from the agent's side of the run.
 ## Score
 
 4/5 — Clean single-slice build where the security pass and cross-vendor second opinion caught real shell/TOML hazards and test gaps, docked 1 point for the `BLOCK-1` version-bump pause and `tests/worker.rs` worker-shim false reds.
+
+## Numbers
+
+<!-- factory:numbers -->
+| role | workers | own | subagents | weighted | minutes | turns |
+|---|---:|---:|---:|---:|---:|---:|
+| build | 1 | 1086119 | — | 1086119 | 15 | 36 |
+| checkpoint | 1 | 286973 | — | 286973 | 5 | 18 |
+| polish | 1 | 743829 | — | 743829 | 19 | 32 |
+| total | 3 | 2116920 | — | 2116920 | 39 | 86 |
+
+Knobs: build agy:gemini-4-neon-high/high user · fix agy:gemini-4-neon-high/high user · checkpoint agy:gemini-4-neon-high/high user · polish agy:gemini-4-neon-high/high user · budget 30000000 default · lanes 4 · factory 0.21.2 · agy 1.5.24
+
+Hypothesis: none
+
+quality: gate_red 0 · worker_gate_red 0 · fix_commits 0 · ci_red_rounds 0 · ci_reruns 0 · findings high=0 medium=4 low=4 fixed=7 parked=1 · decisions 1 decide 0 blocks 1
+
+Pack (build): slice 12638 · prd_sections 6166 · log 53 · outline 12699 · lookup 1115 · contract 3810 · autonomy 10282 · lane_env 200 · inner_loop 191 · total 47154 · start_context 12019
+
+Compared with:
+
+| run | feature | weighted | slices | per slice | lines changed | per line | comment share | id hits |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| 037-20261205-825e (this run) | 037 | 2116920 | 1 | 2116920 | 1303 | 1625 | 0.3% | 0 |
+| 036-20261205-3070 | 036 | 2153162 | 1 | 2153162 | 1385 | 1555 | 0.9% | 0 |
+| 035-20261201-7dde | 035 | 3934606 | 3 | 1311535 | 2719 | 1447 | 1.4% | 0 |
+| 034-20261130-42fd | 034 | 2161306 | 2 | 1080653 | 1831 | 1180 | 0.0% | 0 |
+<!-- /factory:numbers -->
