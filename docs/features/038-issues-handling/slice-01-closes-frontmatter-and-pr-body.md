@@ -69,3 +69,8 @@
 - **FR-2**: `run` `cargo test closes_body_appends_missing_closing_lines_idempotently_with_boundaries` and `cargo test open_pr_injects_closes_lines_on_create_fallback_and_resume_edit` — transcripts confirm idempotent, boundary-safe `Closes #N` injection in `pr-body.md` for polish create, fallback create, and resume edit.
 
 **Acceptance:** after the checkpoint, both FR-1 and FR-2 rows have recorded test transcripts in Progress.
+
+**Code-review fixes (2026-12-05).**
+- `closes_on_own_line` counted a `Closes #N` line inside a fenced code block as present, so the real line was never appended and GitHub, which ignores keywords in code, would leave the issue open after merge. Lines between ```` ``` ```` or `~~~` fences are now skipped. Two fenced cases and one closed-fence case were added to `closes_body_appends_missing_closing_lines_idempotently_with_boundaries`.
+- The comment above `closes_on_own_line` said GitHub ignores a closing keyword mid-line, which is false. It now states the real reason: a keyword in code never closes, and a keyword in prose costs at most a redundant line.
+- `open_pr_injects_closes_lines_on_create_fallback_and_resume_edit` read `pr-body.md` only after the run, so moving `ensure_closes` below `gh pr create` would have stayed green. `tests/stubs/gh` now copies each `pr <verb> --body-file` body to `$FACTORY_STUB_DIR/pr-<verb>-body.md`, and the test checks the body `gh` actually received on create, fallback create and resume edit. It went red with the call moved after `pr_create`, then green again once restored.

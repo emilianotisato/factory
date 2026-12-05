@@ -1133,13 +1133,21 @@ static CLOSING_LINE: LazyLock<regex::Regex> = LazyLock::new(|| {
     .expect("closing-line pattern")
 });
 
-// GitHub ignores a keyword mid-line or inside a code span, so only a whole line counts.
+// Only a whole line outside a code fence counts: GitHub ignores keywords in code, and a
+// keyword in prose costs at most a redundant line, never a missing one.
 fn closes_on_own_line(text: &str, n: u64) -> bool {
+    let mut fenced = false;
     text.lines().any(|line| {
-        CLOSING_LINE
-            .captures(line.trim_end_matches('\r'))
-            .and_then(|c| c[1].parse::<u64>().ok())
-            == Some(n)
+        let start = line.trim_start();
+        if start.starts_with("```") || start.starts_with("~~~") {
+            fenced = !fenced;
+            return false;
+        }
+        !fenced
+            && CLOSING_LINE
+                .captures(line.trim_end_matches('\r'))
+                .and_then(|c| c[1].parse::<u64>().ok())
+                == Some(n)
     })
 }
 
@@ -2959,6 +2967,7 @@ mod tests {
             "Body.\n\nfixes #38\n",
             "Body.\n\nCloses: #38\n",
             "Body.\r\n\r\n  RESOLVED\t#38 \r\n",
+            "```\nCloses #3\n```\n\nCloses #38\n",
         ] {
             assert_eq!(closes_body(kept, &[38]), kept, "{kept:?}");
         }
@@ -2969,6 +2978,8 @@ mod tests {
             "recloses #38\n",
             "Closes #380\n",
             "Closes #38, #39\n",
+            "Example:\n\n```\nCloses #38\n```\n",
+            "Example:\n\n~~~md\nCloses #38\n~~~\n",
         ] {
             let want = format!("{}\n\nCloses #38\n", ignored.trim_end());
             assert_eq!(closes_body(ignored, &[38]), want, "{ignored:?}");

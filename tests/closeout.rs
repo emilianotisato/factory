@@ -2820,6 +2820,10 @@ fn set_prd_closes(fx: &Fixture, line: &str) {
     fx.git(&["commit", "-q", "-m", "chore: link issues"]);
 }
 
+fn sent_body(fx: &Fixture, verb: &str) -> String {
+    fs::read_to_string(fx.stub_dir().join(format!("pr-{verb}-body.md"))).unwrap()
+}
+
 fn assert_closes_once(body: &str) {
     for line in ["Closes #38\n", "Closes #39\n"] {
         assert_eq!(body.matches(line).count(), 1, "{line:?} in:\n{body}");
@@ -2842,6 +2846,7 @@ fn open_pr_injects_closes_lines_on_create_fallback_and_resume_edit() {
     let body = fs::read_to_string(&body_path).unwrap();
     assert!(body.contains("Stub PR body"), "{body}");
     assert_closes_once(&body);
+    assert_closes_once(&sent_body(&fx, "create"));
 
     let stripped: String = body
         .lines()
@@ -2855,6 +2860,7 @@ fn open_pr_injects_closes_lines_on_create_fallback_and_resume_edit() {
     assert_eq!(gh_calls(&fx, "pr create").len(), 1, "{:?}", fx.gh_log());
     assert!(!gh_calls(&fx, "pr edit").is_empty(), "{:?}", fx.gh_log());
     assert_closes_once(&fs::read_to_string(&body_path).unwrap());
+    assert_closes_once(&sent_body(&fx, "edit"));
 
     let fx = Fixture::new("closeout-closes-fallback");
     fx.chain();
@@ -2868,6 +2874,7 @@ fn open_pr_injects_closes_lines_on_create_fallback_and_resume_edit() {
     let body = fs::read_to_string(dir.join("pr-body.md")).unwrap();
     assert!(body.starts_with("**Template stand-in:**"), "{body}");
     assert_closes_once(&body);
+    assert_closes_once(&sent_body(&fx, "create"));
 
     let fx = Fixture::new("closeout-closes-none");
     fx.chain();
@@ -2878,4 +2885,5 @@ fn open_pr_injects_closes_lines_on_create_fallback_and_resume_edit() {
     let body = fs::read_to_string(dir.join("pr-body.md")).unwrap();
     assert!(body.contains("Stub PR body"), "{body}");
     assert!(!body.contains("Closes #"), "{body}");
+    assert!(!sent_body(&fx, "create").contains("Closes #"));
 }
