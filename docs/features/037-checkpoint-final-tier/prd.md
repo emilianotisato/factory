@@ -91,7 +91,11 @@ No open decisions.
 
 ## 7. Slices
 
-One slice. `/slice` writes it. Ship after PRD-036. Both edit `src/checkpoint.rs`. *(Corrected 2026-12-04, adversarial pass.)* An earlier draft said no slices. `factory docs preflight` refuses an unsliced feature that is not resuming (`src/docs/preflight.rs:285-287`).
+One slice, `slice-01-final-at-last-checkpoint`. It lands the `final` key, the last-checkpoint run, the per-command red streak, and the polish `--full` line together: the skill edit is what forces the `0.21.2` → `0.21.3` bump, and the checkpoint is the only behavior the bump exists to ship. `checkpoint_every` is 2, so the one checkpoint falls after this slice, which is the last checkpoint the feature is about. The mid-checkpoint case (a slice still pending) is an acceptance of this slice, not a second slice. One branch, one PR, one commit for the slice, Prove at that checkpoint.
+
+No `qa-guide.md`. No QA row is Human.
+
+Ship after PRD-036. Both edit `src/checkpoint.rs`. *(Corrected 2026-12-04, adversarial pass.)* An earlier draft said no slices. `factory docs preflight` refuses an unsliced feature that is not resuming (`src/docs/preflight.rs:285-287`).
 
 ## 8. Non-goals
 
@@ -129,4 +133,4 @@ Checked against `main` on 2026-12-04. **Re-verify at slice entry.**
 - `src/skills.rs:217-245` — a skill hash change at a tagged version is refused.
 - `Cargo.toml` `version = "0.21.2"`.
 - Prokey Cloud `docs/project.toml` `gate = "composer verify"`. That script's `ci:check` includes `@mutation`. `verify:checkpoint` is unused by this binary.
-- Idea file `docs/ideas/2026-11-20-gate-allow-a-tier-that-runs-only-at-the-last-check.md` was deleted by `factory docs new --from-idea`. Commit that deletion with this PRD.
+- Idea file `docs/ideas/2026-11-20-gate-allow-a-tier-that-runs-only-at-the-last-check.md` was deleted by `factory docs new --from-idea` and that deletion landed with PRD-036. Do not delete it again.
