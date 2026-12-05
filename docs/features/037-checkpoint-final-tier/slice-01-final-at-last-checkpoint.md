@@ -11,6 +11,8 @@
   - `a_final_command_runs_only_when_every_slice_is_done`: timed out waiting for `waiting-owner` (run spawned a 3rd fix worker on attempt 6 and reached `finished`) when `reds_in_a_row` reset on any green.
   - `polish_skill_runs_docs_gate_full`: panicked with `polish/SKILL.md: "factory docs gate --full" occurs 0 times, want exactly once` when the fenced command stayed `factory docs gate`.
 - Deviations: none.
+- Prove (cp-1) FR-1: cp-1/FR-1/gate-transcript.txt, cp-1/FR-1/cli-transcript.txt
+- Prove (cp-1) FR-2: cp-1/FR-2/retired.txt
 
 **Slice**: An optional `final` command runs on the checkpoint where every slice is done, and again from `factory docs gate --full` at polish. Earlier checkpoints still run `gate` only. A repo with no `final` key runs the same command it runs today. A red `final` has its own streak, so a green `gate` between reds cannot keep the fix loop alive. Nothing is left to another slice.
 
