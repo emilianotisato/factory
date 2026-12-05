@@ -99,6 +99,7 @@ pub fn run_on(root: &Path, board: Option<&Path>) -> Report {
     let limits = project.flatten().unwrap_or(Project {
         framework: 3,
         gate: None,
+        r#final: None,
         inner: None,
         lanes: 1,
         gate_parallel: None,
@@ -266,6 +267,7 @@ pub fn run_feature_on(root: &Path, board: Option<&Path>, query: &str) -> Result<
     let limits = project.flatten().unwrap_or(Project {
         framework: 3,
         gate: None,
+        r#final: None,
         inner: None,
         lanes: 1,
         gate_parallel: None,
@@ -323,7 +325,7 @@ fn read_project(root: &Path, r: &mut Report) -> Option<Option<Project>> {
             use toml::Value as T;
             let ok = match k.as_str() {
                 "framework" | "lanes" | "checkpoint_every" => matches!(v, T::Integer(_)),
-                "gate" | "inner" | "gate_memory_max" => match k.as_str() {
+                "gate" | "final" | "inner" | "gate_memory_max" => match k.as_str() {
                     "gate_memory_max" => match v {
                         T::String(s) => match crate::memcap::normalize_limit(s) {
                             Ok(_) => true,
@@ -337,6 +339,17 @@ fn read_project(root: &Path, r: &mut Report) -> Option<Option<Project>> {
                                 false
                             }
                         },
+                        _ => false,
+                    },
+                    "final" => match v {
+                        T::String(s) if !s.trim().is_empty() => true,
+                        T::String(_) => {
+                            r.err(
+                                "E-PROJECT-INVALID",
+                                format!("docs/project.toml [docs] final = {v} must not be blank"),
+                            );
+                            false
+                        }
                         _ => false,
                     },
                     _ => matches!(v, T::String(_)),
@@ -375,9 +388,11 @@ fn read_project(root: &Path, r: &mut Report) -> Option<Option<Project>> {
                 _ => true,
             };
             if !ok {
-                let gate_max_err = k.as_str() == "gate_memory_max"
-                    && matches!(v, toml::Value::String(s) if crate::memcap::normalize_limit(s).is_err());
-                if !gate_max_err {
+                let already_reported = (k.as_str() == "gate_memory_max"
+                    && matches!(v, toml::Value::String(s) if crate::memcap::normalize_limit(s).is_err()))
+                    || (k.as_str() == "final"
+                        && matches!(v, toml::Value::String(s) if s.trim().is_empty()));
+                if !already_reported {
                     r.err(
                         "E-PROJECT-INVALID",
                         format!("docs/project.toml [docs] {k} = {v} is not a {}", kind_of(k)),
@@ -409,7 +424,7 @@ fn read_project(root: &Path, r: &mut Report) -> Option<Option<Project>> {
 
 fn kind_of(key: &str) -> &'static str {
     match key {
-        "gate" | "inner" | "gate_memory_max" => "string",
+        "gate" | "final" | "inner" | "gate_memory_max" => "string",
         "gate_parallel" => "boolean",
         "prd_max_kb" | "slice_max_kb" => "number",
         "gate_failure" => "list of regex strings",

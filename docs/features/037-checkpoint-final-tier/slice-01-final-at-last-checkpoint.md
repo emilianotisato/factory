@@ -3,7 +3,14 @@
 **Source**: [`prd.md`](prd.md) → §3 FR-1, §6 QA plan. **Depends on**: — (the only slice)
 **Created**: 2026-12-05
 
-**Progress**: _(written as it lands — what was built, the gate numbers, what a review caught)_
+**Progress**:
+- Built: added optional `[docs] final` key (`Project.r#final`, `KEYS`, `docs check` blank/non-string `E-PROJECT-INVALID`, `Docs::gate_final`); added `factory docs gate set --final "<cmd>"` and `factory docs gate --full` (with `--final` without `set` and `set --full` rejected as usage errors); added `#[serde(default)] cmd` on `GateRun`/`GateCached`, per-command `reds_in_a_row` streaks and block text naming the failing command, last-checkpoint (`all_done`) `final` execution with fix-pack `gate_cmd` forwarding (`AD-1` keeps `gate`'s green log for `# Gate transcript`); pointed `skills/polish/SKILL.md:147` at `factory docs gate --full`, bumped `0.21.2` → `0.21.3` across `Cargo.toml`, `Cargo.lock`, and the three cockpit mod declarations, and relocked `skills/bundle.lock`.
+- Inner loop: 1 run, 1 red (4 min) — caught: `tests/worker.rs` (`a_worker_pushes_nowhere_through_the_git_push_off_env` and `worker_env_strips_pat_disables_autocorrect_and_blocks_explicit_pushurl`) hit the parent factory worker's `git` push-blocking shim; `cargo fmt`, `cargo clippy --all-targets -- -D warnings`, all 554 unit tests, and every other integration test suite passed.
+- Deliberate reds verified:
+  - `factory_docs_gate_full_prints_final_and_a_blank_final_is_invalid`: failed on `--full` with `final` set (`left: (0, "./gate.sh\n")`, `right: (0, "./gate.sh && ./gate.sh --final\n")`) when `--full` printed `gate` only.
+  - `a_final_command_runs_only_when_every_slice_is_done`: timed out waiting for `waiting-owner` (run spawned a 3rd fix worker on attempt 6 and reached `finished`) when `reds_in_a_row` reset on any green.
+  - `polish_skill_runs_docs_gate_full`: panicked with `polish/SKILL.md: "factory docs gate --full" occurs 0 times, want exactly once` when the fenced command stayed `factory docs gate`.
+- Deviations: none.
 
 **Slice**: An optional `final` command runs on the checkpoint where every slice is done, and again from `factory docs gate --full` at polish. Earlier checkpoints still run `gate` only. A repo with no `final` key runs the same command it runs today. A red `final` has its own streak, so a green `gate` between reds cannot keep the fix loop alive. Nothing is left to another slice.
 

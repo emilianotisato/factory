@@ -85,6 +85,19 @@ impl Docs {
             .ok_or_else(|| Error::Msg("no gate declared: `factory docs gate set \"<cmd>\"`".into()))
     }
 
+    pub fn gate_final(&self) -> Result<Option<String>> {
+        let Some(cmd) = self.project()?.r#final else {
+            return Ok(None);
+        };
+        let trimmed = cmd.trim();
+        if trimmed.is_empty() {
+            return Err(Error::Msg(
+                "docs/project.toml [docs] final must not be blank".into(),
+            ));
+        }
+        Ok(Some(trimmed.to_string()))
+    }
+
     pub fn gate_inner(&self) -> Result<String> {
         let p = self.project()?;
         p.inner

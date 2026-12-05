@@ -430,12 +430,19 @@ fn loaded(root: &Path) -> Result<Project> {
     })
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Flags {
+    pub inner: bool,
+    pub final_gate: bool,
+    pub full: bool,
+    pub candidates: bool,
+}
+
 /// Exit 1 when nothing is declared to print.
 pub fn run(
     root: &Path,
     args: &[String],
-    inner: bool,
-    with_candidates: bool,
+    flags: Flags,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<i32> {
@@ -443,17 +450,37 @@ pub fn run(
     let say = |w: &mut dyn Write, s: &str| writeln!(w, "{s}").map_err(io("write"));
     match args.first().map(String::as_str) {
         Some("set") => {
+            if flags.full {
+                return Err(Error::Msg(
+                    "`--full` cannot be passed to `set`; usage: factory docs gate set \"<command>\"  ·  factory docs gate set --inner \"<command>\"  ·  factory docs gate set --final \"<command>\"".into(),
+                ));
+            }
+            if flags.inner && flags.final_gate {
+                return Err(Error::Msg(
+                    "cannot pass both `--inner` and `--final` to `factory docs gate set`".into(),
+                ));
+            }
             let cmd = args[1..].join(" ").trim().to_string();
             if cmd.is_empty() {
                 return Err(Error::Msg(
-                    "usage: factory docs gate set \"<command>\"  ·  factory docs gate set --inner \"<command>\"".into(),
+                    "usage: factory docs gate set \"<command>\"  ·  factory docs gate set --inner \"<command>\"  ·  factory docs gate set --final \"<command>\"".into(),
                 ));
             }
-            let key = if inner { "inner" } else { "gate" };
+            let key = if flags.inner {
+                "inner"
+            } else if flags.final_gate {
+                "final"
+            } else {
+                "gate"
+            };
             project::set(root, key, Some(&toml::Value::String(cmd.clone())))?;
-            if inner {
+            if flags.inner {
                 // The fast subset a slice's Verify task runs; the full gate runs at checkpoints.
                 say(out, &format!("inner: {cmd}"))?;
+                return Ok(0);
+            }
+            if flags.final_gate {
+                say(out, &format!("final: {cmd}"))?;
                 return Ok(0);
             }
             let g = status(root, Some(&cmd));
@@ -468,12 +495,22 @@ pub fn run(
         }
         Some(other) => {
             return Err(Error::Msg(format!(
-                "unknown gate argument \"{other}\"; usage: factory docs gate [set <cmd>] [--inner] [--candidates]"
+                "unknown gate argument \"{other}\"; usage: factory docs gate [set <cmd>] [--inner] [--final] [--full] [--candidates]"
             )));
         }
         None => {}
     }
-    if inner {
+    if flags.final_gate {
+        return Err(Error::Msg(
+            "`--final` requires `set`; usage: factory docs gate set --final \"<command>\"  ·  factory docs gate [--full | --inner | --candidates]".into(),
+        ));
+    }
+    if flags.inner && flags.full {
+        return Err(Error::Msg(
+            "cannot pass both `--inner` and `--full` to `factory docs gate`".into(),
+        ));
+    }
+    if flags.inner {
         if let Some(i) = &p.inner {
             say(out, i)?;
             return Ok(0);
@@ -487,7 +524,7 @@ pub fn run(
         return Ok(0);
     }
     let g = status(root, p.gate.as_deref());
-    if with_candidates || g.status == "none" {
+    if flags.candidates || g.status == "none" {
         let c = candidates(root);
         let none = g.status == "none";
         say(
@@ -518,7 +555,27 @@ pub fn run(
         }
         return Ok(i32::from(none));
     }
-    say(out, g.declared.as_deref().unwrap_or(""))?;
+    let declared = g.declared.as_deref().unwrap_or("");
+    if flags.full
+        && let Some(final_cmd) = p.r#final.as_deref()
+    {
+        if final_cmd.trim().is_empty() {
+            return Err(Error::Msg(
+                "docs/project.toml [docs] final must not be blank".into(),
+            ));
+        }
+        let combined = format!("{} && {}", declared.trim(), final_cmd.trim());
+        let full_status = status(root, Some(&combined));
+        say(out, &combined)?;
+        if full_status.status != "ok" {
+            say(
+                err,
+                &format!("! {}", full_status.detail.as_deref().unwrap_or("")),
+            )?;
+        }
+        return Ok(0);
+    }
+    say(out, declared)?;
     if g.status != "ok" {
         say(err, &format!("! {}", g.detail.as_deref().unwrap_or("")))?;
     }

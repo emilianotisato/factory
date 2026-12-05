@@ -144,7 +144,7 @@ A long Fix list may go to subagents, **one at a time, never two at once**: each 
 Run the gate:
 
 ```
-factory docs gate
+factory docs gate --full
 ```
 
 prints it. Without the tool, or when it exits 1, use what `CLAUDE.md` / `AGENTS.md` / `.ai/guidelines/` names — and if nothing names one, say so rather than inventing one. That is a `/gate` job, not a polish job.

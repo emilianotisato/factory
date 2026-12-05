@@ -7,9 +7,10 @@ use crate::error::io;
 use crate::scheduler::write_atomic;
 use crate::{Error, Result};
 
-pub const KEYS: [&str; 10] = [
+pub const KEYS: [&str; 11] = [
     "framework",
     "gate",
+    "final",
     "inner",
     "lanes",
     "gate_parallel",
@@ -24,6 +25,7 @@ pub const KEYS: [&str; 10] = [
 pub struct Project {
     pub framework: u32,
     pub gate: Option<String>,
+    pub r#final: Option<String>,
     pub inner: Option<String>,
     pub lanes: u32,
     /// Tri-state: absent means nobody measured it, which is not `false`.
@@ -80,6 +82,7 @@ pub fn load(root: &Path) -> Result<Option<Project>> {
     Ok(Some(Project {
         framework: int("framework").unwrap_or(0).max(0) as u32,
         gate: string("gate"),
+        r#final: string("final"),
         inner: string("inner"),
         lanes: floor1("lanes", 1),
         gate_parallel: match docs.get("gate_parallel") {
