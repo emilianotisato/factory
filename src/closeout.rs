@@ -3,6 +3,7 @@ use std::collections::{BTreeSet, HashSet};
 use std::fs;
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use crate::answers;
@@ -1100,6 +1101,61 @@ fn ensure_local_ci_note(body: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Appends one `Closes #N` line for each issue the body does not already close on a line of its own.
+pub fn closes_body(text: &str, issues: &[u64]) -> String {
+    let mut missing: Vec<u64> = Vec::new();
+    for &n in issues {
+        if n == 0 || missing.contains(&n) || closes_on_own_line(text, n) {
+            continue;
+        }
+        missing.push(n);
+    }
+    if missing.is_empty() {
+        return text.to_string();
+    }
+    let lines = missing
+        .iter()
+        .map(|n| format!("Closes #{n}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let trimmed = text.trim_end();
+    if trimmed.is_empty() {
+        format!("{lines}\n")
+    } else {
+        format!("{trimmed}\n\n{lines}\n")
+    }
+}
+
+static CLOSING_LINE: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(
+        r"^(?i)[ \t]*(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?[ \t]+#([0-9]+)[ \t]*$",
+    )
+    .expect("closing-line pattern")
+});
+
+// GitHub ignores a keyword mid-line or inside a code span, so only a whole line counts.
+fn closes_on_own_line(text: &str, n: u64) -> bool {
+    text.lines().any(|line| {
+        CLOSING_LINE
+            .captures(line.trim_end_matches('\r'))
+            .and_then(|c| c[1].parse::<u64>().ok())
+            == Some(n)
+    })
+}
+
+fn ensure_closes(prd: &Path, body: &Path) -> Result<()> {
+    let issues = prd_closes(prd);
+    if issues.is_empty() {
+        return Ok(());
+    }
+    let text = fs::read_to_string(body).map_err(io(format!("read {}", body.display())))?;
+    let want = closes_body(&text, &issues);
+    if want != text {
+        scheduler::write_atomic(body, &want)?;
+    }
+    Ok(())
+}
+
 fn flag_body(run: &Run, body: &Path) -> Result<()> {
     let Some(line) = stand_in_line(&run.events()?) else {
         return Ok(());
@@ -1347,6 +1403,7 @@ fn open_pr(
     if local {
         ensure_local_ci_note(&body)?;
     }
+    ensure_closes(&feature_dir.join("prd.md"), &body)?;
     let known = match run.state().pr_url.clone() {
         Some(url) => Some(url),
         None => {
@@ -1528,6 +1585,26 @@ fn branch_guard(
         &body,
         out,
     )?))
+}
+
+/// The issue numbers `closes:` in a PRD's frontmatter names, first-seen order, without duplicates.
+pub fn prd_closes(prd: &Path) -> Vec<u64> {
+    let text = fs::read_to_string(prd).unwrap_or_default();
+    let fm = crate::docs::frontmatter::parse(&text);
+    let Some(crate::docs::frontmatter::Value::List(items)) = fm.get("closes") else {
+        return Vec::new();
+    };
+    let mut out: Vec<u64> = Vec::new();
+    for item in items {
+        if let crate::docs::frontmatter::Value::Num(n) = item
+            && let Ok(n) = u64::try_from(*n)
+            && n > 0
+            && !out.contains(&n)
+        {
+            out.push(n);
+        }
+    }
+    out
 }
 
 pub fn pr_title(prd: &Path, feature: &str, slug: &str) -> String {
@@ -2865,6 +2942,39 @@ mod tests {
         assert!(!once.contains("[skip ci]"), "{once}");
         assert_eq!(local_ci_note_body(&once), once);
         assert_eq!(local_ci_note_body(""), format!("{LOCAL_CI_PR_NOTE}\n"));
+    }
+
+    #[test]
+    fn closes_body_appends_missing_closing_lines_idempotently_with_boundaries() {
+        let body = "## PRD-038 — x\n\nBody.\n";
+        assert_eq!(closes_body(body, &[]), body);
+        let once = closes_body(body, &[38, 39, 38, 0]);
+        assert_eq!(once, format!("{body}\nCloses #38\nCloses #39\n"));
+        assert_eq!(closes_body(&once, &[38, 39]), once);
+        assert_eq!(
+            closes_body("Body.\n\nCloses #38\n", &[3, 38]),
+            "Body.\n\nCloses #38\n\nCloses #3\n"
+        );
+        for kept in [
+            "Body.\n\nfixes #38\n",
+            "Body.\n\nCloses: #38\n",
+            "Body.\r\n\r\n  RESOLVED\t#38 \r\n",
+        ] {
+            assert_eq!(closes_body(kept, &[38]), kept, "{kept:?}");
+        }
+        for ignored in [
+            "Body.\n\nCloses :#38\n",
+            "Body.\n\nCloses : #38\n",
+            "see `Closes #38`\n",
+            "recloses #38\n",
+            "Closes #380\n",
+            "Closes #38, #39\n",
+        ] {
+            let want = format!("{}\n\nCloses #38\n", ignored.trim_end());
+            assert_eq!(closes_body(ignored, &[38]), want, "{ignored:?}");
+        }
+        assert_eq!(closes_body("", &[38]), "Closes #38\n");
+        assert_eq!(closes_body("\n  \n", &[38]), "Closes #38\n");
     }
 
     #[test]

@@ -632,6 +632,35 @@ fn prd_keys(f: &Feature, prd: &str, r: &mut Report) {
             ),
         }
     }
+    if let Some(v) = fm.get("closes") {
+        match v {
+            Value::List(items) => {
+                let mut seen = HashSet::new();
+                for item in items {
+                    // Not `as_i64`: it would accept the string "38".
+                    match item {
+                        Value::Num(n) if *n > 0 => {
+                            if !seen.insert(*n) {
+                                invalid(r, prd, "closes", format!("duplicate issue number {n}"));
+                            }
+                        }
+                        _ => invalid(
+                            r,
+                            prd,
+                            "closes",
+                            "entries must be positive issue numbers".into(),
+                        ),
+                    }
+                }
+            }
+            _ => invalid(
+                r,
+                prd,
+                "closes",
+                "must be a list of positive issue numbers".into(),
+            ),
+        }
+    }
 }
 
 fn invalid(r: &mut Report, prd: &str, key: &str, why: String) {
@@ -1527,6 +1556,43 @@ mod tests {
             "authorized_tests: [\"tests/*.rs\"]",
             "authorized_tests: [\"\"]",
         ] {
+            set_prd_line(root, line);
+            assert!(
+                run(root).codes().contains(&"E-FM-INVALID"),
+                "expected invalid for {line}: {:?}",
+                run(root).lines()
+            );
+        }
+    }
+
+    #[test]
+    fn closes_frontmatter_validates_positive_unique_issue_numbers() {
+        let d = tree();
+        let root = d.path();
+        let prd = feat(root).join("prd.md");
+        let pristine = fs::read_to_string(&prd).unwrap();
+        assert!(run(root).is_clean(), "{:?}", run(root).lines());
+        assert!(crate::closeout::prd_closes(&prd).is_empty());
+        assert!(crate::closeout::prd_closes(&root.join("missing/prd.md")).is_empty());
+        for line in ["closes: []", "closes: [38, 39]"] {
+            fs::write(&prd, &pristine).unwrap();
+            set_prd_line(root, line);
+            assert!(
+                run(root).is_clean(),
+                "expected clean for {line}: {:?}",
+                run(root).lines()
+            );
+        }
+        assert_eq!(crate::closeout::prd_closes(&prd), [38, 39]);
+        for line in [
+            "closes: 38",
+            "closes: [0]",
+            "closes: [-1]",
+            "closes: [\"38\"]",
+            "closes: [\"#38\"]",
+            "closes: [38, 38]",
+        ] {
+            fs::write(&prd, &pristine).unwrap();
             set_prd_line(root, line);
             assert!(
                 run(root).codes().contains(&"E-FM-INVALID"),

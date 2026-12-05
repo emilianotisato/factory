@@ -3,7 +3,12 @@
 **Source**: [`prd.md`](prd.md) → §3 (FR-1), §4 (FR-2), §8 (QA plan). **Depends on**: — (independent of Slice 02; touches only `src/docs/check.rs`, `src/closeout.rs`, and `tests/closeout.rs`).
 **Created**: 2026-12-05
 
-**Progress**: _(written as it lands — what was built, the gate numbers, what a review caught)_
+**Progress**:
+- Built: `prd_keys` validates optional `closes` (list of positive, unique `Value::Num`; strings like `"38"` rejected). `src/closeout.rs` gains `prd_closes`, `closes_body` (standalone-line regex, exact number boundary, CR-tolerant) and `ensure_closes`, called in `open_pr` right after the local-CI note, before both `pr edit` and `pr create`.
+- Inner loop: 1 run, 0 red, ~3 min (fmt + clippy + full `cargo test -q` green, `tests/worker.rs` included).
+- Seen red once each: `closes_frontmatter_validates_positive_unique_issue_numbers` failed with `expected invalid for closes: 38: []` with the `closes` check disabled; `closes_body_appends_missing_closing_lines_idempotently_with_boundaries` failed `left == right` (body without `Closes #38\nCloses #39`) with `closes_body` stubbed to return `text`; `open_pr_injects_closes_lines_on_create_fallback_and_resume_edit` failed with `"Closes #38\n"` count 0 in `pr-body.md` with the `ensure_closes` call removed. All green once restored.
+- Integration test drives three fixture runs: polish body + flaky-twice CI block, strip `Closes #` lines, answer → resume `pr edit` re-injects; fallback body (`skip: body`); and no `closes` → no `Closes #` line.
+- Deviations: none. FR-1 and FR-2 Prove rows are left for the checkpoint.
 
 **Slice**: Adds optional `closes: [N, ...]` validation to `factory docs check`, adds `prd_closes` and `closes_body` / `ensure_closes` to `src/closeout.rs`, and wires `ensure_closes` into `open_pr` before both `gh pr create` and `gh pr edit` so PR bodies deterministically carry standalone `Closes #N` lines. Leaves `factory upstream pull` and repo agent docs (`AGENTS.md` / `CLAUDE.md`) to Slice 02.
 
