@@ -738,3 +738,9 @@ fn formal_playbook_is_shared_and_referenced_across_lifecycle_skills() {
         assert_unique_passage(skill, &read(skill), needle);
     }
 }
+
+#[test]
+fn polish_skill_runs_docs_gate_full() {
+    let text = fs::read_to_string(root().join("skills/polish/SKILL.md")).unwrap();
+    assert_unique_passage("polish/SKILL.md", &text, "factory docs gate --full");
+}

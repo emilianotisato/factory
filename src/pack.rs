@@ -391,7 +391,18 @@ impl Pack {
         packs_dir: &Path,
         spawn: u32,
     ) -> Result<Pack> {
-        Self::for_fix_env(docs, board, n, attempt, gate_log, packs_dir, spawn, &[])
+        let gate = docs.gate()?;
+        Self::for_fix_env(
+            docs,
+            board,
+            n,
+            attempt,
+            &gate,
+            gate_log,
+            packs_dir,
+            spawn,
+            &[],
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -400,13 +411,13 @@ impl Pack {
         board: &Status,
         n: u32,
         attempt: u32,
+        gate_cmd: &str,
         gate_log: &Path,
         packs_dir: &Path,
         spawn: u32,
         lane_env: &[(String, String)],
     ) -> Result<Pack> {
         let feature = format!("{:03}", board.number);
-        let gate = docs.gate()?;
         let inner = docs.gate_inner()?;
         let log_text = read(gate_log)?;
         let contract = contract(CONTRACT_FIX)
@@ -419,7 +430,7 @@ impl Pack {
                 "# Gate failure\n\n<!-- checkpoint {n}, gate attempt {attempt}: {} -->\n\n\
                      Gate command: `{}`\nInner command: `{}`\n\n```\n{}\n```",
                 gate_log.display(),
-                gate.trim(),
+                gate_cmd.trim(),
                 prefixed.trim(),
                 tail_capped(
                     &log_text,
@@ -2196,7 +2207,8 @@ mod tests {
             "CARGO_TARGET_DIR".to_string(),
             "/tmp/lane/target".to_string(),
         )];
-        let fix = Pack::for_fix_env(&docs, &board, 1, 1, &log, &packs, 1, &lane_env).unwrap();
+        let fix = Pack::for_fix_env(&docs, &board, 1, 1, "./gate.sh", &log, &packs, 1, &lane_env)
+            .unwrap();
         let fix_text = fs::read_to_string(&fix.path).unwrap();
         assert!(
             fix_text.contains("export CARGO_TARGET_DIR=/tmp/lane/target; ./gate.sh --inner"),

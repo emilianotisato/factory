@@ -85,6 +85,10 @@ impl Docs {
             .ok_or_else(|| Error::Msg("no gate declared: `factory docs gate set \"<cmd>\"`".into()))
     }
 
+    pub fn gate_final(&self) -> Result<Option<String>> {
+        project::final_cmd(&self.root)
+    }
+
     pub fn gate_inner(&self) -> Result<String> {
         let p = self.project()?;
         p.inner

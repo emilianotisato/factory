@@ -132,6 +132,8 @@ pub enum EventKind {
     GateRun {
         n: u32,
         attempt: u32,
+        #[serde(default)]
+        cmd: String,
         red: bool,
         minutes: f64,
         log: String,
@@ -147,6 +149,8 @@ pub enum EventKind {
     GateCached {
         n: u32,
         attempt: u32,
+        #[serde(default)]
+        cmd: String,
         red: bool,
         log: String,
     },

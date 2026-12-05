@@ -150,6 +150,131 @@ fn gate_inner_falls_back_to_the_gate_with_the_warning_on_stderr() {
     );
 }
 
+#[test]
+fn factory_docs_gate_full_prints_final_and_a_blank_final_is_invalid() {
+    let fx = Fixture::new("v3-gate-final");
+
+    let o = fx.docs_output(&["gate", "--full"]);
+    assert_eq!((exit(&o), stdout(&o).as_str()), (0, "./gate.sh\n"));
+    assert_eq!(stderr(&o), "");
+
+    let o = fx.docs_output(&["gate", "--final"]);
+    assert_eq!(exit(&o), 2, "{}{}", stdout(&o), stderr(&o));
+    assert_eq!(stdout(&o), "");
+    assert!(stderr(&o).contains("--final"), "{}", stderr(&o));
+
+    let o = fx.docs_output(&["gate", "--final", "--full"]);
+    assert_eq!(exit(&o), 2, "{}{}", stdout(&o), stderr(&o));
+    assert_eq!(stdout(&o), "");
+
+    let project_path = fx.path().join("docs/project.toml");
+    let before = fs::read_to_string(&project_path).unwrap();
+    let o = fx.docs_output(&["gate", "set", "--full", "./gate.sh --final"]);
+    assert_eq!(exit(&o), 2, "{}{}", stdout(&o), stderr(&o));
+    assert_eq!(fs::read_to_string(&project_path).unwrap(), before);
+
+    let o = fx.docs_output(&["gate", "set", "--inner", "--final", "./gate.sh --final"]);
+    assert_eq!(exit(&o), 2, "{}{}", stdout(&o), stderr(&o));
+    assert_eq!(fs::read_to_string(&project_path).unwrap(), before);
+
+    let o = fx.docs_output(&["gate", "--inner", "--full"]);
+    assert_eq!(exit(&o), 2, "{}{}", stdout(&o), stderr(&o));
+    assert_eq!(stdout(&o), "");
+
+    let o = fx.docs_output(&["gate", "set", "--final", "echo ok\n[lanes]\nseed = []"]);
+    assert_eq!(exit(&o), 2, "{}{}", stdout(&o), stderr(&o));
+    assert_eq!(fs::read_to_string(&project_path).unwrap(), before);
+
+    let o = fx.docs_output(&["gate", "set", "--final", "./gate.sh --final"]);
+    assert_eq!(exit(&o), 0, "{}", stderr(&o));
+    assert_eq!(stdout(&o), "final: ./gate.sh --final\n");
+    assert!(
+        fs::read_to_string(&project_path)
+            .unwrap()
+            .contains("final = \"./gate.sh --final\"")
+    );
+
+    let o = fx.docs_output(&["gate"]);
+    assert_eq!((exit(&o), stdout(&o).as_str()), (0, "./gate.sh\n"));
+    let o = fx.docs_output(&["gate", "--full"]);
+    assert_eq!(
+        (exit(&o), stdout(&o).as_str()),
+        (0, "./gate.sh && ./gate.sh --final\n")
+    );
+    assert_eq!(stderr(&o), "");
+    let o = fx.docs_output(&["gate", "--inner"]);
+    assert_eq!((exit(&o), stdout(&o).as_str()), (0, "./gate.sh --inner\n"));
+    assert!(!stdout(&o).contains("--final"), "{}", stdout(&o));
+
+    let o = fx.docs_output(&["check"]);
+    assert_eq!(exit(&o), 0, "{}", stderr(&o));
+
+    edit_project(&fx, "inner = \"./gate.sh --inner\"", "");
+    let o = fx.docs_output(&["gate", "--inner"]);
+    assert_eq!((exit(&o), stdout(&o).as_str()), (0, "./gate.sh\n"));
+    assert!(!stdout(&o).contains("--final"), "{}", stdout(&o));
+
+    edit_project(&fx, "final = \"./gate.sh --final\"", "final = \"\"");
+    let o = fx.docs_output(&["check"]);
+    assert_eq!(exit(&o), 1, "{}{}", stdout(&o), stderr(&o));
+    assert!(stderr(&o).contains("E-PROJECT-INVALID"), "{}", stderr(&o));
+    assert!(stderr(&o).contains("must not be blank"), "{}", stderr(&o));
+    assert!(!stderr(&o).contains("is not a string"), "{}", stderr(&o));
+    let o = fx.docs_output(&["gate", "--full"]);
+    assert_eq!(exit(&o), 2, "{}{}", stdout(&o), stderr(&o));
+    assert!(stderr(&o).contains("must not be blank"), "{}", stderr(&o));
+
+    edit_project(&fx, "final = \"\"", "final = \"   \"");
+    let o = fx.docs_output(&["check"]);
+    assert_eq!(exit(&o), 1, "{}{}", stdout(&o), stderr(&o));
+    assert!(stderr(&o).contains("E-PROJECT-INVALID"), "{}", stderr(&o));
+    assert!(stderr(&o).contains("must not be blank"), "{}", stderr(&o));
+    assert!(!stderr(&o).contains("is not a string"), "{}", stderr(&o));
+
+    edit_project(&fx, "final = \"   \"", "final = \"a\\nb\"");
+    let o = fx.docs_output(&["check"]);
+    assert_eq!(exit(&o), 1, "{}{}", stdout(&o), stderr(&o));
+    assert!(stderr(&o).contains("E-PROJECT-INVALID"), "{}", stderr(&o));
+    assert!(stderr(&o).contains("single line"), "{}", stderr(&o));
+    assert!(!stderr(&o).contains("is not a string"), "{}", stderr(&o));
+    let o = fx.docs_output(&["gate", "--full"]);
+    assert_eq!(exit(&o), 2, "{}{}", stdout(&o), stderr(&o));
+    assert!(stderr(&o).contains("single line"), "{}", stderr(&o));
+
+    edit_project(&fx, "final = \"a\\nb\"", "final = 1");
+    let o = fx.docs_output(&["check"]);
+    assert_eq!(exit(&o), 1, "{}{}", stdout(&o), stderr(&o));
+    assert!(stderr(&o).contains("E-PROJECT-INVALID"), "{}", stderr(&o));
+    assert!(
+        stderr(&o).contains("[docs] final = 1 is not a string"),
+        "{}",
+        stderr(&o)
+    );
+    let o = fx.docs_output(&["gate", "--full"]);
+    assert_eq!(exit(&o), 2, "{}{}", stdout(&o), stderr(&o));
+    assert!(stderr(&o).contains("is not a string"), "{}", stderr(&o));
+
+    edit_project(
+        &fx,
+        "final = 1",
+        "final = \"./gate.sh --final || ./gate.sh --final\"",
+    );
+    let o = fx.docs_output(&["gate", "--full"]);
+    assert_eq!(
+        (exit(&o), stdout(&o).as_str()),
+        (
+            0,
+            "./gate.sh && ( ./gate.sh --final || ./gate.sh --final )\n"
+        )
+    );
+    assert_eq!(stderr(&o), "");
+
+    edit_project(&fx, "gate = \"./gate.sh\"", "gate = \"./gate.sh # fast\"");
+    let o = fx.docs_output(&["gate", "--full"]);
+    assert_eq!(exit(&o), 2, "{}{}", stdout(&o), stderr(&o));
+    assert!(stderr(&o).contains('#'), "{}", stderr(&o));
+}
+
 // ── preflight ────────────────────────────────────────────────────────────────
 
 #[test]

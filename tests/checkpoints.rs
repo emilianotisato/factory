@@ -2860,3 +2860,224 @@ fn killed_driver_reaps_leftover_gate_process_on_resume() {
     assert!(!factory::run::alive(child_pid, None));
     assert!(state(&dir).get("active_gate").is_none());
 }
+
+#[test]
+fn a_final_command_runs_only_when_every_slice_is_done() {
+    const FINAL_CMD: &str = "./gate.sh --final";
+    let with_final = |fx: &Fixture| {
+        fx.docs(&["gate", "set", "--final", FINAL_CMD]);
+        fx.git(&["add", "docs/project.toml"]);
+        fx.git(&["commit", "-q", "-m", "chore: declare final gate"]);
+    };
+    fn rows_for(rows: &[GateRow], cp: u32) -> Vec<(&str, bool, bool, u32)> {
+        rows.iter()
+            .filter(|g| g.checkpoint == Some(cp))
+            .map(|g| (g.cmd.as_str(), g.red, g.cached, g.attempt.unwrap()))
+            .collect()
+    }
+
+    {
+        let fx = Fixture::new("cp-final-absent");
+        fx.chain();
+        fx.write_plan(&[
+            done(),
+            done(),
+            step("checkpoint"),
+            done(),
+            step("checkpoint"),
+        ]);
+        let dir = start(&fx);
+        wait_phase(&fx, &dir, "finished", 60);
+        let rows = gates(&fx, &dir);
+        assert_eq!(rows_for(&rows, 1), [("./gate.sh", false, false, 1)]);
+        assert_eq!(rows_for(&rows, 2), [("./gate.sh", false, false, 1)]);
+    }
+
+    {
+        let fx = Fixture::new("cp-final-green");
+        fx.chain();
+        with_final(&fx);
+        fx.write_plan(&[
+            done(),
+            done(),
+            step("checkpoint"),
+            done(),
+            step("checkpoint"),
+        ]);
+        let dir = start(&fx);
+        wait_phase(&fx, &dir, "finished", 60);
+        let rows = gates(&fx, &dir);
+        assert_eq!(rows_for(&rows, 1), [("./gate.sh", false, false, 1)]);
+        assert_eq!(
+            rows_for(&rows, 2),
+            [("./gate.sh", false, false, 1), (FINAL_CMD, false, false, 2),]
+        );
+        let runs = of_kind(&dir, "gate_run");
+        assert_eq!(runs.len(), 3, "{runs:?}");
+        assert_eq!(runs[0]["cmd"], "./gate.sh");
+        assert_eq!(runs[1]["cmd"], "./gate.sh");
+        assert_eq!(runs[2]["cmd"], FINAL_CMD);
+        let calls = fx.calls();
+        let cp2_call = calls
+            .iter()
+            .find(|c| c["prompt"] == checkpoint(2))
+            .expect("checkpoint 2 call");
+        let (_, cp2_pack) = pack_of(cp2_call);
+        assert!(cp2_pack.contains("gates/2-1.log"), "{cp2_pack}");
+        assert!(!cp2_pack.contains("gates/2-2.log"), "{cp2_pack}");
+    }
+
+    {
+        let fx = Fixture::new("cp-final-red-gate");
+        fx.chain();
+        with_final(&fx);
+        fx.script_gate(&["green", "red", "green", "green"]);
+        fx.write_plan(&[
+            done(),
+            done(),
+            step("checkpoint"),
+            done(),
+            step("fix"),
+            step("checkpoint"),
+        ]);
+        let dir = start(&fx);
+        wait_phase(&fx, &dir, "finished", 90);
+        let rows = gates(&fx, &dir);
+        assert_eq!(rows_for(&rows, 1), [("./gate.sh", false, false, 1)]);
+        assert_eq!(
+            rows_for(&rows, 2),
+            [
+                ("./gate.sh", true, false, 1),
+                ("./gate.sh", false, false, 2),
+                (FINAL_CMD, false, false, 3),
+            ]
+        );
+        let fixes = of_kind(&dir, "fix_spawned");
+        assert_eq!(fixes.len(), 1, "{fixes:?}");
+        assert_eq!(fixes[0]["n"], 2);
+        assert_eq!(fixes[0]["attempt"], 1);
+    }
+
+    {
+        let fx = Fixture::new("cp-final-red-once");
+        fx.chain();
+        with_final(&fx);
+        fx.script_gate(&["green", "green", "red", "green", "green"]);
+        fx.write_plan(&[
+            done(),
+            done(),
+            step("checkpoint"),
+            done(),
+            step("fix"),
+            step("checkpoint"),
+        ]);
+        let dir = start(&fx);
+        wait_phase(&fx, &dir, "finished", 90);
+        let rows = gates(&fx, &dir);
+        assert_eq!(rows_for(&rows, 1), [("./gate.sh", false, false, 1)]);
+        assert_eq!(
+            rows_for(&rows, 2),
+            [
+                ("./gate.sh", false, false, 1),
+                (FINAL_CMD, true, false, 2),
+                ("./gate.sh", false, false, 3),
+                (FINAL_CMD, false, false, 4),
+            ]
+        );
+        let fixes = of_kind(&dir, "fix_spawned");
+        assert_eq!(fixes.len(), 1, "{fixes:?}");
+        assert_eq!(fixes[0]["n"], 2);
+        assert_eq!(fixes[0]["attempt"], 2);
+        let calls = fx.calls();
+        let fix_call = calls
+            .iter()
+            .find(|c| c["prompt"] == fix(2))
+            .expect("fix call for checkpoint 2");
+        let (_, pack) = pack_of(fix_call);
+        assert!(
+            pack.contains(&format!("Gate command: `{FINAL_CMD}`")),
+            "{pack}"
+        );
+        assert!(
+            pack.contains("Inner command: `./gate.sh --inner`"),
+            "{pack}"
+        );
+        assert!(pack.contains("gates/2-2.log"), "{pack}");
+        assert!(pack.contains(FAIL_LINE), "{pack}");
+    }
+
+    {
+        let fx = Fixture::new("cp-final-red-cap");
+        fx.chain();
+        with_final(&fx);
+        fx.script_gate(&[
+            "green", "green", "red", "green", "red", "green", "red", "green",
+        ]);
+        fx.write_plan(&[
+            done(),
+            done(),
+            step("checkpoint"),
+            done(),
+            step("fix"),
+            step("fix"),
+            step("checkpoint"),
+        ]);
+        let dir = start(&fx);
+        wait_phase(&fx, &dir, "waiting-owner", 90);
+        let rows = gates(&fx, &dir);
+        assert_eq!(rows_for(&rows, 1), [("./gate.sh", false, false, 1)]);
+        assert_eq!(
+            rows_for(&rows, 2),
+            [
+                ("./gate.sh", false, false, 1),
+                (FINAL_CMD, true, false, 2),
+                ("./gate.sh", false, false, 3),
+                (FINAL_CMD, true, false, 4),
+                ("./gate.sh", false, false, 5),
+                (FINAL_CMD, true, false, 6),
+            ]
+        );
+        let fixes = of_kind(&dir, "fix_spawned");
+        assert_eq!(fixes.len(), 2, "{fixes:?}");
+        let cp2_done: Vec<_> = of_kind(&dir, "checkpoint_done")
+            .into_iter()
+            .filter(|e| e["n"] == 2)
+            .collect();
+        assert!(cp2_done.is_empty(), "{cp2_done:?}");
+        let blocks = fx.log_of("block");
+        assert_eq!(blocks.len(), 1, "{blocks:?}");
+        let text = body(&blocks[0]);
+        assert!(
+            text.contains(&format!(
+                "**Happened:** the gate (`{FINAL_CMD}`) was red 3 times in a row at checkpoint 2; 2 fix worker(s) ran"
+            )),
+            "{text}"
+        );
+
+        let out = factory(&fx, &["answer", "BLOCK-1", "fixed the slow tier by hand"]);
+        assert_eq!(out.status.code(), Some(0), "{}", stdout(&out));
+        wait_phase(&fx, &dir, "finished", 90);
+        let rows = gates(&fx, &dir);
+        assert_eq!(
+            rows_for(&rows, 2),
+            [
+                ("./gate.sh", false, false, 1),
+                (FINAL_CMD, true, false, 2),
+                ("./gate.sh", false, false, 3),
+                (FINAL_CMD, true, false, 4),
+                ("./gate.sh", false, false, 5),
+                (FINAL_CMD, true, false, 6),
+                ("./gate.sh", false, true, 7),
+                (FINAL_CMD, false, false, 8),
+            ]
+        );
+        let cached = of_kind(&dir, "gate_cached");
+        assert_eq!(cached.len(), 1, "{cached:?}");
+        assert_eq!(cached[0]["cmd"], "./gate.sh");
+        let cp2_done: Vec<_> = of_kind(&dir, "checkpoint_done")
+            .into_iter()
+            .filter(|e| e["n"] == 2)
+            .collect();
+        assert_eq!(cp2_done.len(), 1, "{cp2_done:?}");
+    }
+}

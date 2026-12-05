@@ -78,11 +78,15 @@ enum Verb {
         #[command(subcommand)]
         action: IdeaVerb,
     },
-    /// The verify gate; `set <cmd>` declares it, `--inner` the fast subset
+    /// The verify gate; `set <cmd>` declares it, `--inner` the fast subset, `--final` the last-checkpoint tier
     Gate {
         args: Vec<String>,
         #[arg(long)]
         inner: bool,
+        #[arg(long = "final")]
+        final_gate: bool,
+        #[arg(long)]
+        full: bool,
         #[arg(long)]
         candidates: bool,
     },
@@ -317,8 +321,21 @@ fn native(root: &Path, args: &[String], out: &mut dyn Write, err: &mut dyn Write
         Verb::Gate {
             args,
             inner,
+            final_gate,
+            full,
             candidates,
-        } => crate::docs::gate::run(root, &args, inner, candidates, out, err),
+        } => crate::docs::gate::run(
+            root,
+            &args,
+            crate::docs::gate::Flags {
+                inner,
+                final_gate,
+                full,
+                candidates,
+            },
+            out,
+            err,
+        ),
         Verb::Preflight { feature, json } => crate::docs::preflight::cli(root, &feature, json, out),
         verb => {
             dispatch(root, verb, out, err)?;

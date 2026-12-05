@@ -1,5 +1,5 @@
 //! Every step is re-entrant from the board and the run dir alone: a resume lands here before any spawn.
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -108,7 +108,13 @@ pub fn run(
 
     // A cached red counts only between fix workers: an answer or a resume reruns the gate.
     let gate = docs.gate()?.trim().to_string();
-    let mut ran_red = false;
+    let final_cmd = if board.all_done {
+        docs.gate_final()?
+    } else {
+        None
+    };
+    let mut ran_red_gate = false;
+    let mut ran_red_final = false;
     let green_log: PathBuf;
     let mut green_cached;
     let leaks: String;
@@ -118,91 +124,140 @@ pub fn run(
         }
         // Reset before every run: the cache key counts untracked files, so only a clean lane keys on HEAD's tree.
         let (lane_dir, lane_def) = scheduler::prepare_lane(run, lane, true, out)?;
-        let result = gate_once(
+        let gate_result = gate_once(
             run,
             &lane_dir,
             &lane_def.env_for(&lane_dir),
             &gate,
             n,
-            ran_red,
+            ran_red_gate,
             out,
         )?;
-        if !result.red {
-            green_log = result.log;
-            green_cached = result.cached;
-            let base = crate::closeout::default_branch(run, docs);
-            let scanned = crate::leaks::scan(&lane_dir, crate::leaks::Input::Base(&base));
-            if let Err(e) = &scanned {
-                say(out, &format!("checkpoint {n}: leaks not run — {e}"))?;
+        let outcome = if gate_result.red {
+            ran_red_gate = true;
+            Err((gate.as_str(), gate_result))
+        } else if let Some(ref fcmd) = final_cmd {
+            run.reload()?;
+            if run.state().stop_requested {
+                return Ok(Outcome::Stopped);
             }
-            leaks = leaks_section(&base, scanned);
-            crate::testguard::sync_allow_answers(run, &feature_dir)?;
-            let base_ref = commit::resolve_base_ref(&lane_dir, Some(&base))?;
-            let violations =
-                crate::testguard::check(&lane_dir, &base_ref, &run.state().authorized_tests)?;
-            if !violations.is_empty() {
-                let summary = violations
-                    .iter()
-                    .map(|v| v.path.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                let title = answers::block_title(&format!(
-                    "{} {}",
-                    crate::testguard::BLOCK_PREFIX,
-                    summary
-                ));
-                let body = crate::testguard::format_block_body(&violations);
-                let id = answers::add_block(&feature_dir, None, Some("checkpoint"), &title, &body)?;
-                run.emit(EventKind::CheckpointBlocked {
-                    n,
-                    block_id: id.clone(),
-                    question: title.clone(),
-                })?;
-                say(
-                    out,
-                    &format!(
-                        "checkpoint {n}: unauthorized test change — {id} written to log.jsonl"
-                    ),
-                )?;
-                return Ok(Outcome::Parked {
-                    what: park_line(&id, &title),
-                    id,
-                    fresh: true,
-                });
-            }
-            break;
-        }
-        ran_red = true;
-        let (reds, fixes) = reds_in_a_row(run, n)?;
-        if reds >= RED_CAP {
-            let tail = fs::read_to_string(&result.log).unwrap_or_default();
-            let line = if let Some(cap) = &result.oom_cap {
-                format!("gate hit its memory cap ({cap})")
+            let (lane_dir, lane_def) = scheduler::prepare_lane(run, lane, true, out)?;
+            let final_result = gate_once(
+                run,
+                &lane_dir,
+                &lane_def.env_for(&lane_dir),
+                fcmd,
+                n,
+                ran_red_final,
+                out,
+            )?;
+            if final_result.red {
+                ran_red_final = true;
+                Err((fcmd.as_str(), final_result))
             } else {
-                failure_line(run, &result.log).unwrap_or_else(|| {
-                    tail.lines()
-                        .rev()
-                        .map(str::trim)
-                        .find(|l| !l.is_empty())
-                        .unwrap_or("no output")
-                        .to_string()
-                })
-            };
+                Ok((gate_result.log, gate_result.cached))
+            }
+        } else {
+            Ok((gate_result.log, gate_result.cached))
+        };
+        let (log_path, was_cached) = match outcome {
+            Ok(green) => green,
+            Err((failed_cmd, result)) => {
+                let (reds, fixes) = reds_in_a_row(run, n, failed_cmd, &gate)?;
+                if reds >= RED_CAP {
+                    let tail = fs::read_to_string(&result.log).unwrap_or_default();
+                    let line = if let Some(cap) = &result.oom_cap {
+                        format!("gate hit its memory cap ({cap})")
+                    } else {
+                        failure_line(run, &result.log).unwrap_or_else(|| {
+                            tail.lines()
+                                .rev()
+                                .map(str::trim)
+                                .find(|l| !l.is_empty())
+                                .unwrap_or("no output")
+                                .to_string()
+                        })
+                    };
+                    let title = answers::block_title(&format!(
+                        "gate red three times at checkpoint {n}: {line}"
+                    ));
+                    let quoted: String = crate::pack::tail(&tail, 40)
+                        .lines()
+                        .map(|l| format!("  {l}\n"))
+                        .collect();
+                    let body = format!(
+                        "**Happened:** the gate (`{failed_cmd}`) was red {reds} times in a row at checkpoint {n}; \
+                         {fixes} fix worker(s) ran between the runs. The last transcript ({log}) ends:\n{quoted}\
+                         **Options:**\n\
+                         1. fix the failure by hand, leave the tree as the commit should be, answer this block — the gate runs again\n\
+                         2. revert the covered slices' commits and set their slices back to `pending`\n\
+                         **Recommended:** 1 — the gate stayed red through {fixes} fix worker(s); the cause is outside what the failing output names.\n",
+                        log = result.log.display(),
+                    );
+                    let id =
+                        answers::add_block(&feature_dir, None, Some("checkpoint"), &title, &body)?;
+                    run.emit(EventKind::CheckpointBlocked {
+                        n,
+                        block_id: id.clone(),
+                        question: title.clone(),
+                    })?;
+                    say(
+                        out,
+                        &format!(
+                            "checkpoint {n}: gate red {reds} times — {id} written to log.jsonl: {line}"
+                        ),
+                    )?;
+                    return Ok(Outcome::Parked {
+                        what: park_line(&id, &title),
+                        id,
+                        fresh: true,
+                    });
+                }
+                loop {
+                    if let Some(o) = await_quota(run, out)? {
+                        return Ok(o);
+                    }
+                    match fix_once(
+                        run,
+                        docs,
+                        cfg,
+                        board,
+                        lane,
+                        n,
+                        result.attempt,
+                        failed_cmd,
+                        &result.log,
+                        out,
+                    )? {
+                        Fixed::Gate => break,
+                        Fixed::Again => {}
+                        Fixed::End(o) => return Ok(o),
+                    }
+                }
+                continue;
+            }
+        };
+        green_log = log_path;
+        green_cached = was_cached;
+        let base = crate::closeout::default_branch(run, docs);
+        let scanned = crate::leaks::scan(&lane_dir, crate::leaks::Input::Base(&base));
+        if let Err(e) = &scanned {
+            say(out, &format!("checkpoint {n}: leaks not run — {e}"))?;
+        }
+        leaks = leaks_section(&base, scanned);
+        crate::testguard::sync_allow_answers(run, &feature_dir)?;
+        let base_ref = commit::resolve_base_ref(&lane_dir, Some(&base))?;
+        let violations =
+            crate::testguard::check(&lane_dir, &base_ref, &run.state().authorized_tests)?;
+        if !violations.is_empty() {
+            let summary = violations
+                .iter()
+                .map(|v| v.path.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
             let title =
-                answers::block_title(&format!("gate red three times at checkpoint {n}: {line}"));
-            let quoted: String = crate::pack::tail(&tail, 40)
-                .lines()
-                .map(|l| format!("  {l}\n"))
-                .collect();
-            let body = format!(
-                "**Happened:** the gate (`{gate}`) was red {reds} times in a row at checkpoint {n}; \
-                 {fixes} fix worker(s) ran between the runs. The last transcript ({log}) ends:\n{quoted}\
-                 **Options:**\n\
-                 1. fix the failure by hand, leave the tree as the commit should be, answer this block — the gate runs again\n\
-                 2. revert the covered slices' commits and set their slices back to `pending`\n\
-                 **Recommended:** 1 — the gate stayed red through {fixes} fix worker(s); the cause is outside what the failing output names.\n",
-                log = result.log.display(),
-            );
+                answers::block_title(&format!("{} {}", crate::testguard::BLOCK_PREFIX, summary));
+            let body = crate::testguard::format_block_body(&violations);
             let id = answers::add_block(&feature_dir, None, Some("checkpoint"), &title, &body)?;
             run.emit(EventKind::CheckpointBlocked {
                 n,
@@ -211,9 +266,7 @@ pub fn run(
             })?;
             say(
                 out,
-                &format!(
-                    "checkpoint {n}: gate red {reds} times — {id} written to log.jsonl: {line}"
-                ),
+                &format!("checkpoint {n}: unauthorized test change — {id} written to log.jsonl"),
             )?;
             return Ok(Outcome::Parked {
                 what: park_line(&id, &title),
@@ -221,26 +274,7 @@ pub fn run(
                 fresh: true,
             });
         }
-        loop {
-            if let Some(o) = await_quota(run, out)? {
-                return Ok(o);
-            }
-            match fix_once(
-                run,
-                docs,
-                cfg,
-                board,
-                lane,
-                n,
-                result.attempt,
-                &result.log,
-                out,
-            )? {
-                Fixed::Gate => break,
-                Fixed::Again => {}
-                Fixed::End(o) => return Ok(o),
-            }
-        }
+        break;
     }
 
     let mut records_seen = 0;
@@ -604,7 +638,7 @@ struct GateResult {
     oom_cap: Option<String>,
 }
 
-fn reds_in_a_row(run: &Run, n: u32) -> Result<(u32, u32)> {
+fn reds_in_a_row(run: &Run, n: u32, cmd: &str, gate: &str) -> Result<(u32, u32)> {
     let limited: HashSet<String> = run
         .state()
         .workers
@@ -613,21 +647,53 @@ fn reds_in_a_row(run: &Run, n: u32) -> Result<(u32, u32)> {
         .map(|w| w.session_id.clone())
         .collect();
     let mut blocks: HashSet<String> = HashSet::new();
+    let mut attempt_cmd: HashMap<u32, String> = HashMap::new();
     let (mut reds, mut fixes) = (0u32, 0u32);
     for e in run.events()? {
         match e.kind {
-            EventKind::GateRun { n: m, red, .. } | EventKind::GateCached { n: m, red, .. }
-                if m == n =>
-            {
-                if red {
-                    reds += 1;
+            EventKind::GateRun {
+                n: m,
+                attempt,
+                cmd: ev_cmd,
+                red,
+                ..
+            }
+            | EventKind::GateCached {
+                n: m,
+                attempt,
+                cmd: ev_cmd,
+                red,
+                ..
+            } if m == n => {
+                let effective = if ev_cmd.is_empty() {
+                    gate
                 } else {
-                    (reds, fixes) = (0, 0);
+                    ev_cmd.as_str()
+                };
+                attempt_cmd.insert(attempt, effective.to_string());
+                if effective == cmd {
+                    if red {
+                        reds += 1;
+                    } else {
+                        (reds, fixes) = (0, 0);
+                    }
                 }
             }
             EventKind::FixSpawned {
-                n: m, session_id, ..
-            } if m == n && !limited.contains(&session_id) => fixes += 1,
+                n: m,
+                attempt,
+                session_id,
+                ..
+            } if m == n
+                && !limited.contains(&session_id)
+                && attempt_cmd
+                    .get(&attempt)
+                    .map(String::as_str)
+                    .unwrap_or(gate)
+                    == cmd =>
+            {
+                fixes += 1;
+            }
             EventKind::CheckpointBlocked { n: m, block_id, .. } if m == n => {
                 blocks.insert(block_id);
             }
@@ -685,6 +751,7 @@ fn gate_once(
         run.emit(EventKind::GateCached {
             n,
             attempt,
+            cmd: gate.to_string(),
             red: hit.red,
             log: hit.log.clone(),
         })?;
@@ -820,6 +887,7 @@ fn gate_once(
     run.emit(EventKind::GateRun {
         n,
         attempt,
+        cmd: gate.to_string(),
         red,
         minutes,
         log: rel.clone(),
@@ -987,6 +1055,7 @@ fn fix_once(
     lane: u32,
     n: u32,
     attempt: u32,
+    gate_cmd: &str,
     gate_log: &Path,
     out: &mut dyn Write,
 ) -> Result<Fixed> {
@@ -994,7 +1063,9 @@ fn fix_once(
     let packs = scheduler::packs_dir(run.dir());
     let (lane_dir, lane_def) = scheduler::prepare_lane(run, lane, true, out)?;
     let lane_env = lane_def.env_for(&lane_dir);
-    let pack = Pack::for_fix_env(docs, board, n, attempt, gate_log, &packs, spawn, &lane_env)?;
+    let pack = Pack::for_fix_env(
+        docs, board, n, attempt, gate_cmd, gate_log, &packs, spawn, &lane_env,
+    )?;
     drop_ref(run, board, n, "fix")?;
     let resolved = worker::effective_worker(run, cfg, "fix");
     let worker = Worker::spawn(
@@ -2351,6 +2422,62 @@ mod tests {
             keys,
             ["A", "B", "C", "D", "F", "G", "H", "I"],
             "{missing:?}"
+        );
+    }
+
+    #[test]
+    fn reds_in_a_row_counts_gate_cached_per_command_and_legacy_empty_cmd() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("run");
+        let mut run = Run::create(&dir, tmp.path(), "001", Some("feat/x".into()), 1).unwrap();
+        run.emit(EventKind::GateCached {
+            n: 1,
+            attempt: 1,
+            cmd: String::new(),
+            red: true,
+            log: "gates/1-1.log".into(),
+        })
+        .unwrap();
+        assert_eq!(
+            reds_in_a_row(&run, 1, "./gate.sh", "./gate.sh").unwrap(),
+            (1, 0)
+        );
+        assert_eq!(
+            reds_in_a_row(&run, 1, "./gate.sh --final", "./gate.sh").unwrap(),
+            (0, 0)
+        );
+
+        run.emit(EventKind::GateCached {
+            n: 1,
+            attempt: 2,
+            cmd: "./gate.sh --final".into(),
+            red: true,
+            log: "gates/1-2.log".into(),
+        })
+        .unwrap();
+        run.emit(EventKind::GateCached {
+            n: 1,
+            attempt: 3,
+            cmd: "./gate.sh".into(),
+            red: false,
+            log: "gates/1-3.log".into(),
+        })
+        .unwrap();
+        run.emit(EventKind::GateCached {
+            n: 1,
+            attempt: 4,
+            cmd: "./gate.sh --final".into(),
+            red: true,
+            log: "gates/1-4.log".into(),
+        })
+        .unwrap();
+        assert_eq!(
+            reds_in_a_row(&run, 1, "./gate.sh", "./gate.sh").unwrap(),
+            (0, 0)
+        );
+        assert_eq!(
+            reds_in_a_row(&run, 1, "./gate.sh --final", "./gate.sh").unwrap(),
+            (2, 0)
         );
     }
 }
