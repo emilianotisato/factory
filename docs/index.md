@@ -24,7 +24,7 @@
 
 A slice is `pending → building → done`, or `blocked` while it waits on the owner.
 
-**Build order:** 001 to 033 are archived (harvested 2026-11-30). No feature live. When more than one feature is live, state the order here and say why: shared files, migration risk, whichever ships second eats the merge.
+**Build order:** 001 to 033 are archived (harvested 2026-11-30). 034 and 035 are shipped, not harvested. 036 before 037 — both edit `src/checkpoint.rs`, and 037's last-checkpoint path has to land on top of 036's named-test check.
 
 **Retired numbers — never reused:** _(none yet)_
 
