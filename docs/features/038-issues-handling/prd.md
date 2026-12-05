@@ -123,7 +123,14 @@ No open decisions.
 
 ## 9. Slices
 
-_(Not sliced yet. Run `/slice`, or write "No slices — build straight from this document" if it is small.)_
+Two mutually independent slices that build in parallel across two lanes, with one checkpoint (`CP-1`) covering both:
+
+- **`slice-01-closes-frontmatter-and-pr-body`** (FR-1, FR-2; deps: —) — validates optional `closes: [N, ...]` frontmatter in `src/docs/check.rs`, adds `prd_closes` / `closes_body` / `ensure_closes` in `src/closeout.rs`, wires `ensure_closes` into `open_pr` before `gh pr create` and `gh pr edit`, and proves both via unit and integration tests (`tests/closeout.rs`).
+- **`slice-02-upstream-pull-and-agent-docs`** (FR-3, FR-4; deps: —) — removes `--idea` and `--fold` (and dead `view_issue`) from `factory upstream pull`, updates `tests/upstream_hardening.rs::upstream_pull_lists_and_triages_issues_to_idea_fold_and_drop` (authorized in frontmatter), wires this repo's `AGENTS.md` and `CLAUDE.md` to check GitHub issues via `factory upstream pull` and use `closes:`, syncs `/reflect` into `CLAUDE.md`, and adds `tests/release.rs::factory_repo_agent_docs_wire_github_issues_inbox_and_closes`.
+
+Zero file overlap between slices (`src/docs/check.rs`, `src/closeout.rs`, `tests/closeout.rs` vs `src/cli/upstream.rs`, `src/upstream.rs`, `tests/upstream_hardening.rs`, `AGENTS.md`, `CLAUDE.md`, `tests/release.rs`), so both run in parallel and converge at `CP-1` (`checkpoint_every = 2`). One branch (`feat/issues-handling`), one PR, one commit per slice, Prove at `CP-1`.
+
+No `qa-guide.md`: no QA plan row is Human.
 
 ## 10. Non-goals
 
