@@ -41,3 +41,31 @@ Written by `/deliver` in the closeout commit, from the agent's side of the run.
 ## Score
 
 4/5 — Clean single-slice delivery with high-signal security and cross-vendor catches, docked one point for the dogfooding worker-shim collision in `tests/worker.rs` (BLOCK-1) and the PRD-vs-scaffold `Proof` header drift parked for the owner.
+
+## Numbers
+
+<!-- factory:numbers -->
+| role | workers | own | subagents | weighted | minutes | turns |
+|---|---:|---:|---:|---:|---:|---:|
+| build | 2 | 1179093 | — | 1179093 | 17 | 52 |
+| checkpoint | 1 | 197370 | — | 197370 | 3 | 15 |
+| polish | 1 | 776700 | — | 776700 | 17 | 29 |
+| total | 4 | 2153162 | — | 2153162 | 38 | 96 |
+
+Knobs: build agy:gemini-4-neon-high/high user · fix agy:gemini-4-neon-high/high user · checkpoint agy:gemini-4-neon-high/high user · polish agy:gemini-4-neon-high/high user · budget 30000000 default · lanes 4 · factory 0.21.2 · agy 1.5.24
+
+Hypothesis: none
+
+quality: gate_red 0 · worker_gate_red 0 · fix_commits 0 · ci_red_rounds 0 · ci_reruns 0 · findings high=1 medium=7 low=10 fixed=11 parked=3 · decisions 0 decide 0 blocks 1
+
+Pack (build): slice 7611 · prd_sections 6290 · log 1159 · outline 9000 · lookup 1115 · contract 3810 · autonomy 10282 · lane_env 200 · inner_loop 191 · block_and_answer 1100 · total 40757 · start_context 12018
+
+Compared with:
+
+| run | feature | weighted | slices | per slice | lines changed | per line | comment share | id hits |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| 036-20261205-3070 (this run) | 036 | 2153162 | 1 | 2153162 | 1385 | 1555 | 0.9% | 0 |
+| 035-20261201-7dde | 035 | 3934606 | 3 | 1311535 | 2719 | 1447 | 1.4% | 0 |
+| 034-20261130-42fd | 034 | 2161306 | 2 | 1080653 | 1831 | 1180 | 0.0% | 0 |
+| 033-20261129-571c | 033 | 1008137 | 2 | 504069 | 901 | 1119 | 0.0% | 0 |
+<!-- /factory:numbers -->
