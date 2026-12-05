@@ -137,6 +137,7 @@ pub struct Pack {
 pub struct QaRow {
     pub key: String,
     pub human: bool,
+    pub proof: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -1083,6 +1084,9 @@ pub fn qa_rows(prd: &str, named: Option<&[String]>) -> (String, Vec<QaRow>) {
         .iter()
         .find_map(|h| cells(h).iter().position(|c| *c == "Human?"))
         .unwrap_or(3);
+    let proof_col = header
+        .iter()
+        .find_map(|h| cells(h).iter().position(|c| *c == "Proof"));
     let body: Vec<(&str, String)> = lines
         .iter()
         .filter_map(|l| row_id(l).map(|id| (*l, id)))
@@ -1101,7 +1105,11 @@ pub fn qa_rows(prd: &str, named: Option<&[String]>) -> (String, Vec<QaRow>) {
             let k = body[..=i].iter().filter(|(_, other)| other == id).count();
             format!("{id}.{k}")
         };
-        let human = cells(line).get(human_col).is_some_and(|c| is_yes(c));
+        let row_cells = cells(line);
+        let human = row_cells.get(human_col).is_some_and(|c| is_yes(c));
+        let proof = proof_col
+            .and_then(|col| row_cells.get(col))
+            .map(|c| (*c).to_string());
         out.push(format!(
             "{line} key: `{key}`{}",
             if human {
@@ -1110,7 +1118,7 @@ pub fn qa_rows(prd: &str, named: Option<&[String]>) -> (String, Vec<QaRow>) {
                 ""
             }
         ));
-        rows.push(QaRow { key, human });
+        rows.push(QaRow { key, human, proof });
     }
     if rows.is_empty() {
         out.push(String::new());
@@ -1495,6 +1503,24 @@ mod tests {
         let named = ["FR-6".to_string(), "FR-8".to_string()];
         let (_, rows) = qa_rows(QA_TABLE, Some(&named));
         assert_eq!(keys(&rows), ["FR-6.1", "FR-6.2", "FR-6.3", "FR-8"]);
+    }
+
+    #[test]
+    fn qa_rows_captures_only_exact_proof_header() {
+        let key = format!("{}-{}", "FR", 1);
+        let exact = format!(
+            "| FR | Proof | Evidence | Human? |\n|---|---|---|---|\n| {key} | run PendingTrayTimingTest | log | no |\n"
+        );
+        let (_, rows) = qa_rows(&exact, None);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].proof.as_deref(), Some("run PendingTrayTimingTest"));
+
+        let prefixed = format!(
+            "| FR | Proof on the real surface | Evidence | Human? |\n|---|---|---|---|\n| {key} | run PendingTrayTimingTest | log | no |\n"
+        );
+        let (_, rows) = qa_rows(&prefixed, None);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].proof, None);
     }
 
     #[test]

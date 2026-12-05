@@ -361,8 +361,10 @@ pub fn run(
         records_seen = records.len();
         let evidence = crate::worker::evidence_dir(run.dir());
         let unproven = unproven_rows(&evidence, n, &pack.rows);
+        let missing_tests = missing_named_tests(&lane_dir, &pack.rows);
         if newest.is_some_and(|c| covers.iter().all(|s| c.covers.contains(s)))
             && unproven.is_empty()
+            && missing_tests.is_empty()
         {
             say(out, &format!("checkpoint {n}: {}", handed_line(&pack.rows)))?;
             let sha = match land_here(run, board, n, "checkpoint", attempt, lane, row_id, out)? {
@@ -417,6 +419,35 @@ pub fn run(
             });
         }
         if let Some(thin) = newest.filter(|_| fresh) {
+            if !missing_tests.is_empty() {
+                settle(
+                    run,
+                    row_id,
+                    &session_id,
+                    &exit.summary,
+                    WorkerOutcome::Blocked,
+                )?;
+                let (id, title) = block_missing_tests(
+                    run,
+                    &feature_dir,
+                    n,
+                    &covers,
+                    &pack.rows,
+                    &missing_tests,
+                    ("lane", &lane_dir),
+                )?;
+                say(
+                    out,
+                    &format!(
+                        "checkpoint {n}: missing named test — {id} written to log.jsonl: {title}"
+                    ),
+                )?;
+                return Ok(Outcome::Parked {
+                    what: park_line(&id, &title),
+                    id,
+                    fresh: true,
+                });
+            }
             let missing: Vec<u32> = covers
                 .iter()
                 .copied()
@@ -1476,8 +1507,251 @@ fn unproven_rows(evidence: &Path, n: u32, rows: &[QaRow]) -> Vec<String> {
         .collect()
 }
 
+const SKIP_WALK_DIRS: &[&str] = &["vendor", "node_modules", "target", "dist", ".git"];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct MissingNamedTests {
+    key: String,
+    tokens: Vec<String>,
+}
+
+fn is_run_proof(proof: &str) -> bool {
+    let stripped = proof.trim_start_matches(|c: char| c == '`' || c == '*' || c.is_whitespace());
+    let end = stripped
+        .bytes()
+        .take_while(|b| b.is_ascii_alphabetic())
+        .count();
+    stripped[..end].eq_ignore_ascii_case("run")
+}
+
+fn is_ident_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+fn is_test_identifier(ident: &str) -> bool {
+    let bytes = ident.as_bytes();
+    if bytes.len() >= 5 && bytes[0].is_ascii_uppercase() && ident.ends_with("Test") {
+        return true;
+    }
+    if bytes.len() >= 5 && ident.starts_with("Test") && bytes[4].is_ascii_uppercase() {
+        return true;
+    }
+    if bytes.len() >= 6 && ident.starts_with("test_") {
+        return true;
+    }
+    if bytes.len() >= 4 && ident.starts_with("it_") {
+        return true;
+    }
+    false
+}
+
+fn collapse_whitespace(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut first = true;
+    for word in text.split_whitespace() {
+        if !first {
+            out.push(' ');
+        }
+        out.push_str(word);
+        first = false;
+    }
+    out
+}
+
+fn proof_test_tokens(proof: &str) -> Vec<String> {
+    let bytes = proof.as_bytes();
+    let mut tokens = Vec::new();
+    let mut push = |tok: String| {
+        if !tokens.contains(&tok) {
+            tokens.push(tok);
+        }
+    };
+
+    let mut i = 0;
+    while i < bytes.len() {
+        if is_ident_byte(bytes[i]) {
+            let start = i;
+            while i < bytes.len() && is_ident_byte(bytes[i]) {
+                i += 1;
+            }
+            let ident = &proof[start..i];
+            if is_test_identifier(ident) {
+                push(ident.to_string());
+            }
+        } else {
+            i += 1;
+        }
+    }
+
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if (b == b'"' || b == b'\'')
+            && (i == 0 || !is_ident_byte(bytes[i - 1]))
+            && let Some(rel) = bytes[i + 1..].iter().position(|&c| c == b)
+        {
+            let inner = &proof[i + 1..i + 1 + rel];
+            let words: Vec<&str> = inner.split_whitespace().collect();
+            if words.len() >= 4 {
+                push(words.join(" "));
+            }
+            i = i + 1 + rel + 1;
+            continue;
+        }
+        i += 1;
+    }
+
+    tokens
+}
+
+fn find_tokens_in_test_files(tree: &Path, remaining: &mut Vec<String>) {
+    fn walk(dir: &Path, prefix: &str, remaining: &mut Vec<String>) {
+        if remaining.is_empty() {
+            return;
+        }
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            if remaining.is_empty() {
+                return;
+            }
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if ft.is_symlink() {
+                continue;
+            }
+            let name = entry.file_name();
+            let name_str = name.to_string_lossy();
+            if ft.is_dir() && SKIP_WALK_DIRS.contains(&name_str.as_ref()) {
+                continue;
+            }
+            let rel = if prefix.is_empty() {
+                name_str.into_owned()
+            } else {
+                format!("{prefix}/{name_str}")
+            };
+            if ft.is_dir() {
+                walk(&entry.path(), &rel, remaining);
+            } else if ft.is_file()
+                && crate::testguard::is_test_path(&rel)
+                && let Ok(bytes) = fs::read(entry.path())
+            {
+                let collapsed = collapse_whitespace(&String::from_utf8_lossy(&bytes));
+                remaining.retain(|tok| !collapsed.contains(tok.as_str()));
+            }
+        }
+    }
+    walk(tree, "", remaining);
+}
+
+fn missing_named_tests(tree: &Path, rows: &[QaRow]) -> Vec<MissingNamedTests> {
+    let mut row_tokens: Vec<(&str, Vec<String>)> = Vec::new();
+    let mut remaining: Vec<String> = Vec::new();
+    for r in rows {
+        if r.human {
+            continue;
+        }
+        let Some(proof) = r.proof.as_deref() else {
+            continue;
+        };
+        if !is_run_proof(proof) {
+            continue;
+        }
+        let tokens = proof_test_tokens(proof);
+        if tokens.is_empty() {
+            continue;
+        }
+        for tok in &tokens {
+            if !remaining.contains(tok) {
+                remaining.push(tok.clone());
+            }
+        }
+        row_tokens.push((r.key.as_str(), tokens));
+    }
+    if remaining.is_empty() {
+        return Vec::new();
+    }
+    find_tokens_in_test_files(tree, &mut remaining);
+    if remaining.is_empty() {
+        return Vec::new();
+    }
+    row_tokens
+        .into_iter()
+        .filter_map(|(key, tokens)| {
+            let missing: Vec<String> = tokens
+                .into_iter()
+                .filter(|t| remaining.contains(t))
+                .collect();
+            if missing.is_empty() {
+                None
+            } else {
+                Some(MissingNamedTests {
+                    key: key.to_string(),
+                    tokens: missing,
+                })
+            }
+        })
+        .collect()
+}
+
+fn block_missing_tests(
+    run: &Run,
+    feature_dir: &Path,
+    n: u32,
+    covers: &[u32],
+    rows: &[QaRow],
+    missing: &[MissingNamedTests],
+    tree: (&str, &Path),
+) -> Result<(String, String)> {
+    let (tree_label, tree_path) = tree;
+    let summary = missing
+        .iter()
+        .map(|m| format!("{} ({})", m.key, m.tokens.join(", ")))
+        .collect::<Vec<_>>()
+        .join("; ");
+    let title = answers::block_title(&format!("Checkpoint {n} names missing test: {summary}"));
+    let missing_list = missing
+        .iter()
+        .map(|m| {
+            let toks = m
+                .tokens
+                .iter()
+                .map(|t| format!("`{t}`"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("`{}` ({toks})", m.key)
+        })
+        .collect::<Vec<_>>()
+        .join("; ");
+    let body = format!(
+        "**Happened:** the driver handed checkpoint {n} slices {handed} and {line}; \
+         no test file under the {tree_label} (`{tree}`) contains the test named by {missing_list}. \
+         A checkpoint worker cannot edit `prd.md`, so the driver blocked immediately instead of sending the worker back.\n\
+         **Options:** 1. the Proof cell names the wrong test — fix `prd.md` and answer this block, and the checkpoint runs again; \
+         2. the test should exist — answer this block saying so, and the next checkpoint worker may add the test file.\n\
+         **Recommended:** 1 — a missing test name in a Prove run-row usually means `prd.md` drifted from the test suite.\n",
+        handed = pad_list(covers),
+        line = handed_line(rows),
+        tree = tree_path.display(),
+    );
+    let id = answers::add_block(feature_dir, None, Some("checkpoint"), &title, &body)?;
+    crate::events::emit(
+        run.dir(),
+        run.db(),
+        run.id().as_str(),
+        EventKind::CheckpointBlocked {
+            n,
+            block_id: id.clone(),
+            question: title.clone(),
+        },
+    )?;
+    Ok((id, title))
+}
+
 /// Whether a checkpoint worker of an earlier driver left what this driver would accept: the newest record numbered
-/// `n` or later names every slice the checkpoint was handed, and every handed row has its evidence.
+/// `n` or later names every slice the checkpoint was handed, and every handed row has its evidence and named tests.
 pub fn orphan_record_holds(run: &Run, board: &Status, n: u32) -> Result<bool> {
     let handed = run.events()?.iter().rev().find_map(|e| match &e.kind {
         EventKind::CheckpointStarted { n: m, covers }
@@ -1503,6 +1777,22 @@ pub fn orphan_record_holds(run: &Run, board: &Status, n: u32) -> Result<bool> {
     let prd = repo.join(&board.dir).join("prd.md");
     let prd_text = fs::read_to_string(&prd).map_err(io(format!("read {}", prd.display())))?;
     let (_, rows) = crate::pack::handed_qa(&repo, board, &covers, &prd_text)?;
+    let missing_tests = missing_named_tests(&repo, &rows);
+    if !missing_tests.is_empty() {
+        let feature_dir = repo.join(&board.dir);
+        if open_checkpoint_blocks(&feature_dir)?.is_empty() {
+            block_missing_tests(
+                run,
+                &feature_dir,
+                n,
+                &covers,
+                &rows,
+                &missing_tests,
+                ("main repo", &repo),
+            )?;
+        }
+        return Ok(false);
+    }
     Ok(unproven_rows(&crate::worker::evidence_dir(run.dir()), n, &rows).is_empty())
 }
 
@@ -1855,5 +2145,93 @@ mod tests {
         assert!(gate_group_alive(true, false, Some(10), Some(10)));
         assert!(!gate_group_alive(true, false, Some(10), Some(99)));
         assert!(!gate_group_alive(true, false, None, Some(99)));
+    }
+
+    #[test]
+    fn run_proof_prefix_and_token_extraction_match_rules() {
+        for cell in [
+            "run PendingTrayTimingTest",
+            "`run` — Postgres CHECK constraints",
+            "**run** test_case",
+            "  run: check",
+            "Run TestAlpha",
+        ] {
+            assert!(is_run_proof(cell), "expected run prefix for {cell:?}");
+        }
+        for cell in [
+            "running PendingTrayTimingTest",
+            "browser: open and run PendingTrayTimingTest",
+            "check PendingTrayTimingTest",
+            "",
+        ] {
+            assert!(!is_run_proof(cell), "unexpected run prefix for {cell:?}");
+        }
+
+        assert!(
+            proof_test_tokens(
+                "`run` — Postgres CHECK constraints; `ClientMerge` moves notes; PurgeTenantAction; latest_version; exit_code; Test; Testing; test_; it_; the worker's notes and owner's review; \"only three words\""
+            )
+            .is_empty()
+        );
+        assert_eq!(
+            proof_test_tokens(
+                "run PendingTrayTimingTest TestRunner test_alpha it_beta \"a stored credential\n  never appears in a response or a log line\" 'one two three four'"
+            ),
+            vec![
+                "PendingTrayTimingTest",
+                "TestRunner",
+                "test_alpha",
+                "it_beta",
+                "a stored credential never appears in a response or a log line",
+                "one two three four",
+            ]
+        );
+    }
+
+    #[test]
+    fn missing_named_tests_walks_only_real_test_files_outside_ignored_dirs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        fs::create_dir_all(tmp.path().join("vendor/pkg/tests")).unwrap();
+        fs::write(
+            tmp.path().join("vendor/pkg/tests/VendoredTest.php"),
+            "class VendoredTest {}",
+        )
+        .unwrap();
+        fs::create_dir_all(tmp.path().join("node_modules/pkg")).unwrap();
+        fs::write(
+            tmp.path().join("node_modules/pkg/Mod.spec.ts"),
+            "describe('ModTest', () => {})",
+        )
+        .unwrap();
+        fs::create_dir_all(tmp.path().join("src")).unwrap();
+        fs::write(tmp.path().join("src/inline.rs"), "fn test_only_in_src() {}").unwrap();
+        fs::write(
+            tmp.path().join("src/Foo.spec.ts"),
+            "it('a stored credential\n  never appears in a response or a log line', () => {})",
+        )
+        .unwrap();
+        fs::write(outside.path().join("LinkedTest.php"), "class LinkedTest {}").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(outside.path(), tmp.path().join("tests")).unwrap();
+
+        let row = |k: &str, proof: &str| QaRow {
+            key: k.to_string(),
+            human: false,
+            proof: Some(proof.to_string()),
+        };
+        let rows = vec![
+            row("A", "run VendoredTest"),
+            row("B", "run ModTest"),
+            row("C", "run test_only_in_src"),
+            row("D", "run LinkedTest"),
+            row(
+                "E",
+                "run \"a stored credential never appears in a response or a log line\"",
+            ),
+        ];
+        let missing = missing_named_tests(tmp.path(), &rows);
+        let keys: Vec<&str> = missing.iter().map(|m| m.key.as_str()).collect();
+        assert_eq!(keys, ["A", "B", "C", "D"], "{missing:?}");
     }
 }
