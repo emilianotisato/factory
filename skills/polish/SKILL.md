@@ -134,12 +134,7 @@ Follow-up questions only if an answer opens a genuinely new fork.
 
 **Fixes start after the UX pass returns**, never while it drives the app. Apply the Fix bucket plus the user's answers. **Write regression tests freely** — do not economise on them here. That is what step 7 is for.
 
-A long Fix list may go to subagents, **one at a time, never two at once**: each fixer starts once the one before it has returned. Give each fixer these rules in its prompt:
-
-- **Each fixer runs the tests it touches.** You run the full gate once, after all of them return.
-- **Run static analysis on the whole project, not per file.** It is read-only, so it is safe in parallel. Per-file runs miss errors that only show in class context.
-- **Report what you could not reach, not a workaround.** A route the other side owns, or a key the other side broke. When all fixers are back, reconcile what the split stranded before you run the gate.
-- **Each fixer logs its own decisions** with `factory docs log add <NNN> --kind decision --phase polish --flag decide|fyi --title "{question}" --body-file -`, the body holding `**Chose:**`, `**Over:**`, `**Because:**` and `**Undo:**`. The tool numbers each entry under the feature's lock, so entries never collide. Never hand a fixer an `AD` range or a fragment file: v3 has no `log merge`, and one run re-added eleven fragment entries by script.
+Fix directly when the list fits comfortably in context. If you delegate a long Fix list to subagents, run them one at a time because they share one checkout and test database, have each log its own decisions with `factory docs log add <NNN> --kind decision --phase polish --flag decide|fyi --title "{question}" --body-file -` (never fragment files), and run the full gate once after they return.
 
 Run the gate:
 

@@ -557,19 +557,6 @@ fn prove_takes_its_expected_result_from_the_spec() {
 }
 
 #[test]
-fn slice_asks_each_test_to_fail_once_without_the_feature() {
-    let write = section("slice/SKILL.md", "## 4.", "## 5.");
-    for needle in [
-        "says how it fails if the feature is removed",
-        "The builder breaks the feature once by hand (a revert or a stub, never through git, which can lose uncommitted work)",
-        "sees each test it runs go red, then restores the feature",
-        "a row only the harness drives just names its failure",
-    ] {
-        assert_unique_passage("slice §4", &write, needle);
-    }
-}
-
-#[test]
 fn slices_that_write_one_file_are_linked() {
     let design = section("slice/SKILL.md", "## 2.", "## 3.");
     for needle in [

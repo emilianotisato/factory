@@ -2,11 +2,7 @@ You are resolving the conflicted landing of slice {NN} of PRD-{NNN}, unattended,
 
 The slice's builder finished, and its lane commit conflicts with the feature tip: another slice landed first and changed the same lines. The driver reset this lane to the new tip and redid the pick here with `git cherry-pick --no-commit`. You are mid-pick: the conflict is in the files, between `<<<<<<<` and `>>>>>>>` markers.
 
-Read first, in order:
-1. the `# Autonomy` section below — what you decide, what you log, when you block, what you never do
-2. the `# Conflict` section below — the conflicted paths, the lane commit's message and what it changed
-3. the `# Slice` section below — what the slice set out to build, so the resolution keeps it
-4. the `# Log` section below, its `## Notes` first: what earlier builders learned the hard way
+Your pack holds `# Autonomy` (rules and boundaries), `# Conflict` (conflicted paths, lane commit message, and changes), `# Slice` (what the slice set out to build), and `# Log` (check `## Notes` for repo traps).
 
 The feature's `state.toml` and `log.jsonl` are written through the tool only, never by hand. Each command below is one shell line; a body goes on stdin (`--body-file -`).
 

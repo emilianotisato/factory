@@ -80,14 +80,9 @@ reads as if the plan never existed.
   checker reads keep a doc comment. Every other docblock follows the line above.
 - Do not copy what is nearby when it breaks this. Fix it when you touch it.
 
-## Tokens — every call re-reads everything before it
+## Context hygiene
 
-Two thirds of a run's cost is the model re-reading its own context on every call. At 300k of context, a `grep | head` costs about what reading a novel does. The call count is what you control:
-
-- **Batch independent lookups into one message.** Several tool calls side by side are one model call. One after another, they are N calls.
-- **Read a file once with Read**, whole when it fits and in a few large ranges when it does not, unless your pack already holds it: then read only the range you need, because a whole read of a file in your pack is refused and pointed at its section. Paging it through five `sed -n` calls pays for your context five times. Do not re-read a file only to confirm an edit landed; Edit fails loudly when it misses. The pre-commit re-read a skill requires is a different thing: keep it.
-- **Keep command output to what you act on**: each failing test's own output (the assertion and its diff) and the summary line, not the passing transcript. A log you may need later goes to a file in your scratchpad, outside the repository, searched with `grep`.
-- **Your map is the slice's Current code section plus `git log --stat` of the slices before yours**, which shows what moved since slicing. Re-verify the facts you rely on; do not re-explore the codebase to rebuild the map.
+Keep command output focused on failures and summaries (write verbose logs to your scratchpad outside the repo). Use the slice's Current code section and `git log --stat` of prior slices as your map rather than re-exploring the codebase.
 
 ## Caps
 

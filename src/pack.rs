@@ -2413,7 +2413,11 @@ mod tests {
             builder.chars().count()
         );
         for autonomy in [&builder, &checkpoint] {
-            assert_unique_passage("autonomy", autonomy, "Several tool calls side by side");
+            assert_unique_passage(
+                "autonomy",
+                autonomy,
+                "Keep command output focused on failures and summaries",
+            );
             assert!(!autonomy.contains("Read, Grep or Bash"));
         }
     }
