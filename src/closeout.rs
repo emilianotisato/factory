@@ -243,7 +243,14 @@ fn polish(
         }
         let packs = scheduler::packs_dir(run.dir());
         let _ = fs::remove_file(run.dir().join(FINDINGS_FILE));
-        let pack = Pack::for_polish(
+        crate::testguard::sync_allow_answers(run, &feature_dir)?;
+        let base_ref = commit::resolve_base_ref(&lane_dir, Some(&default_branch))?;
+        let (_, modified_tests) = crate::testguard::partition(crate::testguard::check(
+            &lane_dir,
+            &base_ref,
+            &run.state().authorized_tests,
+        )?);
+        let pack = Pack::for_polish_with_modified(
             docs,
             board,
             run.dir(),
@@ -254,6 +261,7 @@ fn polish(
             &packs,
             spawn,
             &lane_def.env_for(&lane_dir),
+            &modified_tests,
         )?;
         let open_before: HashSet<String> = open_blocks(&feature_dir)?
             .into_iter()
@@ -1092,6 +1100,43 @@ pub fn local_ci_note_body(text: &str) -> String {
     }
 }
 
+const MODIFIED_TESTS_HEADING: &str = "### Modified pre-existing tests";
+
+pub fn modified_tests_note_body(text: &str, modified: &[crate::testguard::Violation]) -> String {
+    if modified.is_empty() {
+        return text.to_string();
+    }
+    let missing: Vec<String> = modified
+        .iter()
+        .map(crate::testguard::Violation::token)
+        .filter(|tok| !text.contains(&format!("- `{tok}`")))
+        .collect();
+    if missing.is_empty() {
+        return text.to_string();
+    }
+    let lines: String = missing.iter().map(|t| format!("- `{t}`\n")).collect();
+    let trimmed = text.trim_end();
+    if trimmed.contains(MODIFIED_TESTS_HEADING) {
+        format!("{trimmed}\n{lines}")
+    } else if trimmed.is_empty() {
+        format!("{MODIFIED_TESTS_HEADING}\n\n{lines}")
+    } else {
+        format!("{trimmed}\n\n{MODIFIED_TESTS_HEADING}\n\n{lines}")
+    }
+}
+
+fn ensure_modified_tests_note(body: &Path, modified: &[crate::testguard::Violation]) -> Result<()> {
+    if modified.is_empty() {
+        return Ok(());
+    }
+    let text = fs::read_to_string(body).map_err(io(format!("read {}", body.display())))?;
+    let want = modified_tests_note_body(&text, modified);
+    if want != text {
+        scheduler::write_atomic(body, &want)?;
+    }
+    Ok(())
+}
+
 fn ensure_local_ci_note(body: &Path) -> Result<()> {
     let text = fs::read_to_string(body).map_err(io(format!("read {}", body.display())))?;
     let want = local_ci_note_body(&text);
@@ -1200,18 +1245,40 @@ fn testguard_after_land(
     crate::testguard::sync_allow_answers(run, &feature_dir)?;
     let base = default_branch(run, docs);
     let base_ref = commit::resolve_base_ref(repo, Some(&base))?;
-    let violations = crate::testguard::check(repo, &base_ref, &run.state().authorized_tests)?;
-    if violations.is_empty() {
-        return Ok(None);
+    let (blocking, modified) = crate::testguard::partition(crate::testguard::check(
+        repo,
+        &base_ref,
+        &run.state().authorized_tests,
+    )?);
+    if !blocking.is_empty() {
+        let summary = blocking
+            .iter()
+            .map(|v| v.path.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let title =
+            answers::block_title(&format!("{} {}", crate::testguard::BLOCK_PREFIX, summary));
+        let body = crate::testguard::format_block_body(&blocking);
+        return Ok(Some(block(run, &feature_dir, phase, &title, &body, out)?));
     }
-    let summary = violations
-        .iter()
-        .map(|v| v.path.as_str())
-        .collect::<Vec<_>>()
-        .join(", ");
-    let title = answers::block_title(&format!("{} {}", crate::testguard::BLOCK_PREFIX, summary));
-    let body = crate::testguard::format_block_body(&violations);
-    Ok(Some(block(run, &feature_dir, phase, &title, &body, out)?))
+    if let Some(ad_id) = crate::testguard::record_modified_decision(&feature_dir, phase, &modified)?
+    {
+        if phase == "ci" {
+            let log_rel = format!("{}/{}", board.dir, crate::docs::log::FILE);
+            commit::commit(
+                repo,
+                &[log_rel],
+                &commit::message(board, "docs", &format!("note unlisted test edit ({ad_id})")),
+            )?;
+        }
+        say(
+            out,
+            &format!(
+                "{phase}: unlisted pre-existing test edit(s) recorded as {ad_id} (Review: decide)"
+            ),
+        )?;
+    }
+    Ok(None)
 }
 
 // ── ship ────────────────────────────────────────────────────────────────────
@@ -1411,6 +1478,14 @@ fn open_pr(
     if local {
         ensure_local_ci_note(&body)?;
     }
+    let base = default_branch(run, docs);
+    let base_ref = commit::resolve_base_ref(&repo, Some(&base))?;
+    let (_, modified_tests) = crate::testguard::partition(crate::testguard::check(
+        &repo,
+        &base_ref,
+        &run.state().authorized_tests,
+    )?);
+    ensure_modified_tests_note(&body, &modified_tests)?;
     ensure_closes(&feature_dir.join("prd.md"), &body)?;
     let known = match run.state().pr_url.clone() {
         Some(url) => Some(url),
@@ -2950,6 +3025,18 @@ mod tests {
         assert!(!once.contains("[skip ci]"), "{once}");
         assert_eq!(local_ci_note_body(&once), once);
         assert_eq!(local_ci_note_body(""), format!("{LOCAL_CI_PR_NOTE}\n"));
+
+        let modified = vec![crate::testguard::Violation {
+            path: "tests/existing_test.rs".into(),
+            test_name: Some("sample_test".into()),
+            deleted: false,
+            kind: crate::testguard::Kind::Modified,
+        }];
+        let with_mod = modified_tests_note_body(body, &modified);
+        assert!(with_mod.contains("### Modified pre-existing tests"));
+        assert!(with_mod.contains("- `tests/existing_test.rs::sample_test`"));
+        assert_eq!(modified_tests_note_body(&with_mod, &modified), with_mod);
+        assert_eq!(modified_tests_note_body(body, &[]), body);
     }
 
     #[test]

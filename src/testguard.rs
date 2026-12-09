@@ -8,18 +8,72 @@ use std::sync::LazyLock;
 use crate::Result;
 use crate::answers;
 use crate::docs::frontmatter::{self, Value};
+use crate::docs::log;
 use crate::error::io;
 use crate::events::EventKind;
 use crate::run::Run;
 use crate::scheduler;
 
 pub const BLOCK_PREFIX: &str = "unauthorized test change:";
+pub const MODIFIED_DECISION_PREFIX: &str = "unlisted pre-existing test edits:";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Kind {
+    DeletedFile,
+    DeletedTest,
+    SkippedTest,
+    Modified,
+}
+
+impl Kind {
+    /// Only file/test deletions and added skip markers halt the run mid-flight;
+    /// ordinary edits inside existing tests flow to polish and the closing review.
+    pub fn blocks(self) -> bool {
+        !matches!(self, Kind::Modified)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Kind::DeletedFile => "deleted file",
+            Kind::DeletedTest => "deleted test",
+            Kind::SkippedTest => "skipped test",
+            Kind::Modified => "modified",
+        }
+    }
+
+    fn rank(self) -> u8 {
+        match self {
+            Kind::DeletedFile => 3,
+            Kind::DeletedTest => 2,
+            Kind::SkippedTest => 1,
+            Kind::Modified => 0,
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Violation {
     pub path: String,
     pub test_name: Option<String>,
     pub deleted: bool,
+    pub kind: Kind,
+}
+
+impl Violation {
+    pub fn blocks(&self) -> bool {
+        self.kind.blocks()
+    }
+
+    pub fn token(&self) -> String {
+        match &self.test_name {
+            Some(name) => format!("{}::{name}", self.path),
+            None => self.path.clone(),
+        }
+    }
+}
+
+pub fn partition(violations: Vec<Violation>) -> (Vec<Violation>, Vec<Violation>) {
+    violations.into_iter().partition(Violation::blocks)
 }
 
 pub fn validate_entry(raw: &str) -> std::result::Result<(), String> {
@@ -110,7 +164,6 @@ pub fn check(repo: &Path, base_ref: &str, authorized: &[String]) -> Result<Vec<V
 
 fn parse_diff(repo: &Path, base_ref: &str, authorized: &[String], diff: &str) -> Vec<Violation> {
     let mut out = Vec::new();
-    let mut seen = HashSet::new();
     for chunk in split_diff_files(diff) {
         let Some(path) = path_from_chunk(&chunk) else {
             continue;
@@ -124,39 +177,110 @@ fn parse_diff(repo: &Path, base_ref: &str, authorized: &[String], diff: &str) ->
             }
             push_violation(
                 &mut out,
-                &mut seen,
                 Violation {
                     path: path.clone(),
                     test_name: None,
                     deleted: true,
+                    kind: Kind::DeletedFile,
                 },
             );
             continue;
         }
+        if authorized.iter().any(|a| a == &path) {
+            continue;
+        }
         for hunk in hunks_in_chunk(&chunk) {
+            let enclosing = enclosing_test_name(repo, base_ref, &path, hunk.old_start, &hunk.ctx);
+            let enclosing_authorized = enclosing.as_ref().is_some_and(|name| {
+                let keyed = format!("{path}::{name}");
+                authorized.iter().any(|a| a == &keyed)
+            });
+
+            if hunk_adds_skip(&hunk.removed_lines, &hunk.added_lines) {
+                let target = if is_attr_skip_hunk(&hunk.added_lines) {
+                    next_test_name_at(repo, base_ref, &path, hunk.old_start)
+                        .or_else(|| enclosing.clone())
+                } else {
+                    enclosing
+                        .clone()
+                        .or_else(|| next_test_name_at(repo, base_ref, &path, hunk.old_start))
+                };
+                let target_authorized = target.as_ref().is_some_and(|name| {
+                    let keyed = format!("{path}::{name}");
+                    authorized.iter().any(|a| a == &keyed)
+                });
+                if !target_authorized {
+                    push_violation(
+                        &mut out,
+                        Violation {
+                            path: path.clone(),
+                            test_name: target,
+                            deleted: false,
+                            kind: Kind::SkippedTest,
+                        },
+                    );
+                }
+                continue;
+            }
+
             if hunk.removed == 0 {
                 continue;
             }
-            if authorized.iter().any(|a| a == &path) {
+
+            let deleted_names = deleted_test_names(&hunk.removed_lines, &hunk.added_lines);
+            let attr_removed = removed_test_attr(&hunk.removed_lines, &hunk.added_lines);
+            if !deleted_names.is_empty() {
+                for name in deleted_names {
+                    let keyed = format!("{path}::{name}");
+                    if authorized.iter().any(|a| a == &keyed) {
+                        continue;
+                    }
+                    push_violation(
+                        &mut out,
+                        Violation {
+                            path: path.clone(),
+                            test_name: Some(name),
+                            deleted: false,
+                            kind: Kind::DeletedTest,
+                        },
+                    );
+                }
                 continue;
             }
-            let enclosing = enclosing_test_name(repo, base_ref, &path, hunk.old_start, &hunk.ctx);
-            if let Some(name) = &enclosing {
-                let keyed = format!("{path}::{name}");
-                if authorized.iter().any(|a| a == &keyed) {
-                    continue;
+            if attr_removed {
+                let target = next_test_name_at(repo, base_ref, &path, hunk.old_start)
+                    .or_else(|| enclosing.clone());
+                let target_authorized = target.as_ref().is_some_and(|name| {
+                    let keyed = format!("{path}::{name}");
+                    authorized.iter().any(|a| a == &keyed)
+                });
+                if !target_authorized {
+                    push_violation(
+                        &mut out,
+                        Violation {
+                            path: path.clone(),
+                            test_name: target,
+                            deleted: false,
+                            kind: Kind::DeletedTest,
+                        },
+                    );
                 }
+                continue;
+            }
+
+            if enclosing_authorized {
+                continue;
             }
             if enclosing.is_none() && is_additive_top_level_import(&path, &hunk) {
                 continue;
             }
             push_violation(
                 &mut out,
-                &mut seen,
                 Violation {
                     path: path.clone(),
                     test_name: enclosing,
                     deleted: false,
+                    kind: Kind::Modified,
                 },
             );
         }
@@ -164,15 +288,17 @@ fn parse_diff(repo: &Path, base_ref: &str, authorized: &[String], diff: &str) ->
     out
 }
 
-fn push_violation(
-    out: &mut Vec<Violation>,
-    seen: &mut HashSet<(String, Option<String>, bool)>,
-    v: Violation,
-) {
-    let key = (v.path.clone(), v.test_name.clone(), v.deleted);
-    if seen.insert(key) {
-        out.push(v);
+fn push_violation(out: &mut Vec<Violation>, v: Violation) {
+    if let Some(existing) = out
+        .iter_mut()
+        .find(|e| e.path == v.path && e.test_name == v.test_name)
+    {
+        if v.kind.rank() > existing.kind.rank() {
+            *existing = v;
+        }
+        return;
     }
+    out.push(v);
 }
 
 struct Hunk {
@@ -564,6 +690,191 @@ static JS_FN: LazyLock<Regex> =
 static PY_DEF: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?:^|\s)def\s+(\w+)").unwrap());
 static TEST_IT: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"(?:^|\s)(?:test|it)\(\s*["']([^"']+)["']"#).unwrap());
+static GO_TEST_FN: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^\s*func\s+(Test\w+)\s*\(").unwrap());
+static PY_TEST_DEF: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^\s*(?:async\s+)?def\s+(test_\w+)\s*\(").unwrap());
+static PHP_TEST_FN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^\s*(?:(?:public|protected|private|static|final)\s+)*function\s+(test\w+)\s*\(")
+        .unwrap()
+});
+static JS_TEST_CALL: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"^\s*(?:test|it)(?:\.(?:only|concurrent|each))?\(\s*["']([^"']+)["']"#).unwrap()
+});
+static SKIP_JS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\b(?:test|it|describe)\.skip\s*\(|\b(?:xtest|xit|xdescribe)\s*\(").unwrap()
+});
+static SKIP_PHP: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"->\s*(?:skip|markTestSkipped)\s*\(").unwrap());
+static SKIP_GO: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\bt\.Skip(?:f|Now)?\s*\(").unwrap());
+
+/// Strips string literals and trailing `//` comments so test fixtures mentioning skip markers do not trigger false positives.
+fn code_without_strings_or_comments(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let chars: Vec<char> = line.chars().collect();
+    let mut i = 0;
+    let mut quote: Option<char> = None;
+    while i < chars.len() {
+        let c = chars[i];
+        if let Some(q) = quote {
+            if c == '\\' && i + 1 < chars.len() {
+                i += 2;
+                continue;
+            }
+            if c == q {
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        if c == '/' && chars.get(i + 1) == Some(&'/') {
+            break;
+        }
+        if c == '"' || c == '\'' || c == '`' {
+            quote = Some(c);
+            i += 1;
+            continue;
+        }
+        out.push(c);
+        i += 1;
+    }
+    out
+}
+
+fn line_has_skip(line: &str) -> bool {
+    let trimmed = line.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with("//")
+        || trimmed.starts_with("/*")
+        || trimmed.starts_with('*')
+    {
+        return false;
+    }
+    if trimmed.starts_with("#[ignore")
+        || trimmed.starts_with("@pytest.mark.skip")
+        || trimmed.starts_with("@unittest.skip")
+    {
+        return true;
+    }
+    if trimmed.starts_with('#') {
+        return false;
+    }
+    let code = code_without_strings_or_comments(trimmed);
+    let before_hash = code.split('#').next().unwrap_or(&code);
+    SKIP_JS.is_match(&code)
+        || SKIP_PHP.is_match(&code)
+        || SKIP_GO.is_match(&code)
+        || before_hash.contains("pytest.skip(")
+}
+
+fn is_attr_skip_hunk(added: &[String]) -> bool {
+    added.iter().any(|line| {
+        let t = line.trim();
+        t.starts_with("#[ignore")
+            || t.starts_with("@pytest.mark.skip")
+            || t.starts_with("@unittest.skip")
+    })
+}
+
+fn hunk_adds_skip(removed: &[String], added: &[String]) -> bool {
+    let added_n = added.iter().filter(|l| line_has_skip(l)).count();
+    let removed_n = removed.iter().filter(|l| line_has_skip(l)).count();
+    added_n > removed_n
+}
+
+fn is_test_attr_line(line: &str) -> bool {
+    let t = line.trim();
+    t == "#[test]"
+        || t == "#[Test]"
+        || t.starts_with("#[tokio::test")
+        || t.starts_with("#[async_std::test")
+        || t.starts_with("#[actix_rt::test")
+        || t.starts_with("#[rstest")
+        || t == "* @test"
+        || t == "@test"
+}
+
+fn removed_test_attr(removed: &[String], added: &[String]) -> bool {
+    let removed_n = removed.iter().filter(|l| is_test_attr_line(l)).count();
+    let added_n = added.iter().filter(|l| is_test_attr_line(l)).count();
+    removed_n > added_n
+}
+
+fn test_decl_names(lines: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut saw_attr = false;
+    for line in lines {
+        let t = line.trim();
+        if t.is_empty() || t.starts_with("//") {
+            continue;
+        }
+        if is_test_attr_line(t) {
+            saw_attr = true;
+            continue;
+        }
+        if t.starts_with("#[") {
+            continue;
+        }
+        if let Some(cap) = RUST_FN.captures(t) {
+            let name = cap[1].to_string();
+            if saw_attr || name.starts_with("test_") {
+                out.push(name);
+            }
+            saw_attr = false;
+            continue;
+        }
+        if let Some(cap) = GO_TEST_FN.captures(t) {
+            out.push(cap[1].to_string());
+            saw_attr = false;
+            continue;
+        }
+        if let Some(cap) = PY_TEST_DEF.captures(t) {
+            out.push(cap[1].to_string());
+            saw_attr = false;
+            continue;
+        }
+        if let Some(cap) = PHP_TEST_FN.captures(t) {
+            out.push(cap[1].to_string());
+            saw_attr = false;
+            continue;
+        }
+        if let Some(cap) = JS_TEST_CALL.captures(t) {
+            out.push(cap[1].to_string());
+            saw_attr = false;
+            continue;
+        }
+        saw_attr = false;
+    }
+    out
+}
+
+fn deleted_test_names(removed: &[String], added: &[String]) -> Vec<String> {
+    let added_names: HashSet<String> = test_decl_names(added).into_iter().collect();
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for name in test_decl_names(removed) {
+        if !added_names.contains(&name) && seen.insert(name.clone()) {
+            out.push(name);
+        }
+    }
+    out
+}
+
+/// When a hunk removes a `#[test]` attribute right above a function, look forward a few lines in the base file to name that function.
+fn next_test_name_at(repo: &Path, base_ref: &str, path: &str, old_start: usize) -> Option<String> {
+    let tree_ref = merge_base_for_diff(repo, base_ref).unwrap_or_else(|| base_ref.to_string());
+    let spec = format!("{tree_ref}:{path}");
+    let text = scheduler::git_ok(repo, &["show", &spec]).ok()?;
+    let lines: Vec<&str> = text.lines().collect();
+    let start = old_start.saturating_sub(1);
+    for line in lines.iter().skip(start).take(6) {
+        if let Some(name) = name_in_line(line) {
+            return Some(name);
+        }
+    }
+    None
+}
 
 fn enclosing_test_name(
     repo: &Path,
@@ -615,18 +926,92 @@ fn name_in_line(line: &str) -> Option<String> {
 pub fn format_block_body(violations: &[Violation]) -> String {
     let mut body = String::from("**Paths:**\n");
     for v in violations {
-        if let Some(name) = &v.test_name {
-            body.push_str(&format!("- `{}::{}`\n", v.path, name));
-        } else {
-            body.push_str(&format!("- `{}`\n", v.path));
-        }
+        body.push_str(&format!("- `{}` ({})\n", v.token(), v.kind.label()));
     }
     body.push_str(
         "\n**Options:**\n\
          1. `allow` — authorize these paths for the rest of this run\n\
-         2. revert the unlisted test edits and answer to retry\n",
+         2. revert the unlisted test deletions/skips and answer to retry\n",
     );
     body
+}
+
+pub fn format_modified_section(modified: &[Violation]) -> String {
+    let mut body = String::from(
+        "These pre-existing test files/cases were modified without being listed in `authorized_tests` \
+         (no test files or test cases were deleted or skipped, so the run did not block). \
+         Verify each edit against the PRD's FRs during review, and treat any unbacked assertion weakening as a **Fix** finding:\n\n",
+    );
+    for v in modified {
+        body.push_str(&format!("- `{}`\n", v.token()));
+    }
+    body
+}
+
+/// Appends one `Review: decide` decision for unlisted pre-existing test edits not already recorded in `log.jsonl`.
+pub fn record_modified_decision(
+    feature_dir: &Path,
+    phase: &str,
+    modified: &[Violation],
+) -> Result<Option<String>> {
+    if modified.is_empty() {
+        return Ok(None);
+    }
+    let existing = log::entries(feature_dir)
+        .map(|(es, _)| es)
+        .unwrap_or_default();
+    let already: HashSet<String> = existing
+        .iter()
+        .filter(|e| e.kind == log::Kind::Decision && e.title.starts_with(MODIFIED_DECISION_PREFIX))
+        .flat_map(|e| tokens_from_body(&e.body))
+        .collect();
+    let fresh: Vec<&Violation> = modified
+        .iter()
+        .filter(|v| !already.contains(&v.token()))
+        .collect();
+    if fresh.is_empty() {
+        return Ok(None);
+    }
+    let mut paths: Vec<&str> = Vec::new();
+    for v in &fresh {
+        if !paths.contains(&v.path.as_str()) {
+            paths.push(v.path.as_str());
+        }
+    }
+    let title = answers::block_title(&format!(
+        "{} {}",
+        MODIFIED_DECISION_PREFIX,
+        paths.join(", ")
+    ));
+    let list: String = fresh
+        .iter()
+        .map(|v| format!("- `{}`\n", v.token()))
+        .collect();
+    let body = format!(
+        "**Chose:** keep unlisted edits to pre-existing tests:\n{list}\
+         **Over:** halting the run mid-flight or reverting the edits\n\
+         **Because:** no test files or test cases were deleted or skipped; verify these edits match the PRD before merging\n\
+         **Undo:** revert the test hunk(s) listed above\n"
+    );
+    let mut entry = log::Entry::new(log::Kind::Decision, &title, &body);
+    entry.phase = Some(phase.to_string());
+    entry.flag = Some(log::Flag::Decide);
+    log::add(feature_dir, entry)
+}
+
+fn tokens_from_body(body: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in body.lines() {
+        let line = line.trim();
+        let Some(rest) = line.strip_prefix("- `") else {
+            continue;
+        };
+        let Some(end) = rest.find('`') else {
+            continue;
+        };
+        out.push(rest[..end].to_string());
+    }
+    out
 }
 
 pub fn violated_paths_from_body(body: &str) -> Vec<String> {
@@ -844,8 +1229,10 @@ mod tests {
             path: "tests/existing_test.rs".into(),
             test_name: Some("sample_test".into()),
             deleted: false,
+            kind: Kind::DeletedTest,
         }];
         let body = format_block_body(&v);
+        assert!(body.contains("(deleted test)"), "{body}");
         assert_eq!(
             violated_paths_from_body(&body),
             vec!["tests/existing_test.rs".to_string()]
@@ -885,6 +1272,7 @@ mod tests {
             path: "tests/existing_test.rs".into(),
             test_name: None,
             deleted: false,
+            kind: Kind::DeletedFile,
         }]);
         let title = answers::block_title(&format!("{BLOCK_PREFIX} tests/existing_test.rs"));
         let block_id =
@@ -1171,5 +1559,201 @@ mod tests {
                 "reply {reply:?} did not clear violation"
             );
         }
+    }
+
+    #[test]
+    fn ordinary_test_edit_is_non_blocking_while_deletes_and_skips_block() {
+        // Ordinary assertion change -> Modified (non-blocking).
+        let (d, base) = repo_with_base_test();
+        let root = d.path();
+        fs::write(
+            root.join("tests/existing_test.rs"),
+            "#[test]\nfn sample_test() {\n    assert_eq!(1, 2);\n}\n",
+        )
+        .unwrap();
+        git(root, &["add", "tests/existing_test.rs"]);
+        git(root, &["commit", "-q", "-m", "edit assertion"]);
+        let v = check(root, &base, &[]).unwrap();
+        assert_eq!(v.len(), 1);
+        assert_eq!(v[0].kind, Kind::Modified);
+        assert!(!v[0].blocks());
+
+        // Adding #[ignore] with 0 removed lines -> SkippedTest (blocking).
+        let (d, base) = repo_with_base_test();
+        let root = d.path();
+        fs::write(
+            root.join("tests/existing_test.rs"),
+            "#[test]\n#[ignore]\nfn sample_test() {\n    assert_eq!(1, 1);\n}\n",
+        )
+        .unwrap();
+        git(root, &["add", "tests/existing_test.rs"]);
+        git(root, &["commit", "-q", "-m", "ignore test"]);
+        let v = check(root, &base, &[]).unwrap();
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert_eq!(v[0].kind, Kind::SkippedTest);
+        assert!(v[0].blocks());
+        assert_eq!(v[0].test_name.as_deref(), Some("sample_test"));
+        assert!(
+            check(root, &base, &["tests/existing_test.rs::sample_test".into()])
+                .unwrap()
+                .is_empty()
+        );
+
+        // Deleting a test function -> DeletedTest (blocking).
+        let (d, base) = repo_with_base_test();
+        let root = d.path();
+        fs::write(root.join("tests/existing_test.rs"), "").unwrap();
+        git(root, &["add", "tests/existing_test.rs"]);
+        git(root, &["commit", "-q", "-m", "delete test fn"]);
+        let v = check(root, &base, &[]).unwrap();
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert_eq!(v[0].kind, Kind::DeletedTest);
+        assert!(v[0].blocks());
+        assert_eq!(v[0].test_name.as_deref(), Some("sample_test"));
+
+        // Stripping #[test] while leaving fn intact -> DeletedTest (blocking).
+        let (d, base) = repo_with_base_test();
+        let root = d.path();
+        fs::write(
+            root.join("tests/existing_test.rs"),
+            "fn sample_test() {\n    assert_eq!(1, 1);\n}\n",
+        )
+        .unwrap();
+        git(root, &["add", "tests/existing_test.rs"]);
+        git(root, &["commit", "-q", "-m", "drop test attr"]);
+        let v = check(root, &base, &[]).unwrap();
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert_eq!(v[0].kind, Kind::DeletedTest);
+        assert!(v[0].blocks());
+        assert_eq!(v[0].test_name.as_deref(), Some("sample_test"));
+    }
+
+    #[test]
+    fn skip_and_delete_detection_covers_js_php_go_python_and_ignores_strings() {
+        // String literals / comments mentioning skip markers must not trigger SkippedTest.
+        for safe in [
+            r##"let s = "#[ignore]";"##,
+            r#"let s = "test.skip('x', () => {})";"#,
+            r#"// t.Skip("comment")"#,
+            r#"# pytest.skip("comment")"#,
+            r#"assert!(out.contains("->markTestSkipped()"));"#,
+        ] {
+            assert!(!line_has_skip(safe), "false positive on {safe:?}");
+        }
+        for bad in [
+            "#[ignore]",
+            "#[ignore = \"flaky\"]",
+            "test.skip('handles empty', () => {",
+            "xit('old', () => {",
+            "$this->markTestSkipped('later');",
+            "it('works', fn () => true)->skip('later');",
+            "t.Skip(\"not now\")",
+            "t.Skipf(\"skip %d\", 1)",
+            "@pytest.mark.skip(reason='later')",
+            "pytest.skip('later')",
+        ] {
+            assert!(line_has_skip(bad), "missed skip marker on {bad:?}");
+        }
+
+        // JS test deletion blocks; Go/Python/PHP test deletions block.
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        git(root, &["init", "-q", "-b", "main"]);
+        git(root, &["config", "user.name", "T"]);
+        git(root, &["config", "user.email", "t@example.invalid"]);
+        fs::create_dir_all(root.join("tests")).unwrap();
+        fs::write(
+            root.join("tests/app.test.ts"),
+            "test('keeps login', () => {\n  expect(1).toBe(1);\n});\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("tests/app_test.go"),
+            "package app\nfunc TestLogin(t *testing.T) {}\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("tests/test_app.py"),
+            "def test_login():\n    assert True\n",
+        )
+        .unwrap();
+        git(root, &["add", "-A"]);
+        git(root, &["commit", "-q", "-m", "base"]);
+        let base = Command::new("git")
+            .args(["rev-parse", "HEAD"])
+            .current_dir(root)
+            .output()
+            .unwrap();
+        let base = String::from_utf8_lossy(&base.stdout).trim().to_string();
+
+        fs::write(
+            root.join("tests/app.test.ts"),
+            "test.skip('keeps login', () => {\n  expect(1).toBe(1);\n});\n",
+        )
+        .unwrap();
+        fs::write(root.join("tests/app_test.go"), "package app\n").unwrap();
+        fs::write(root.join("tests/test_app.py"), "").unwrap();
+        git(root, &["add", "-A"]);
+        git(root, &["commit", "-q", "-m", "skip and delete"]);
+
+        let (blocking, modified) = partition(check(root, &base, &[]).unwrap());
+        assert!(modified.is_empty(), "{modified:?}");
+        assert_eq!(blocking.len(), 3, "{blocking:?}");
+        assert!(blocking.iter().any(|v| {
+            v.path == "tests/app.test.ts"
+                && v.kind == Kind::SkippedTest
+                && v.test_name.as_deref() == Some("keeps login")
+        }));
+        assert!(blocking.iter().any(|v| {
+            v.path == "tests/app_test.go"
+                && v.kind == Kind::DeletedTest
+                && v.test_name.as_deref() == Some("TestLogin")
+        }));
+        assert!(blocking.iter().any(|v| {
+            v.path == "tests/test_app.py"
+                && v.kind == Kind::DeletedTest
+                && v.test_name.as_deref() == Some("test_login")
+        }));
+    }
+
+    #[test]
+    fn record_modified_decision_logs_decide_once_and_only_adds_new_tokens() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = vec![Violation {
+            path: "tests/a.rs".into(),
+            test_name: Some("checks_a".into()),
+            deleted: false,
+            kind: Kind::Modified,
+        }];
+        let id = record_modified_decision(dir.path(), "polish", &first)
+            .unwrap()
+            .expect("first AD recorded");
+        assert_eq!(id, "AD-1");
+        assert!(
+            record_modified_decision(dir.path(), "polish", &first)
+                .unwrap()
+                .is_none(),
+            "idempotent when same tokens already recorded"
+        );
+        let with_more = vec![
+            first[0].clone(),
+            Violation {
+                path: "tests/b.rs".into(),
+                test_name: Some("checks_b".into()),
+                deleted: false,
+                kind: Kind::Modified,
+            },
+        ];
+        let id2 = record_modified_decision(dir.path(), "ci", &with_more)
+            .unwrap()
+            .expect("second AD for newly modified test");
+        assert_eq!(id2, "AD-2");
+        let (entries, _) = log::entries(dir.path()).unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].flag, Some(log::Flag::Decide));
+        assert!(entries[0].body.contains("tests/a.rs::checks_a"));
+        assert_eq!(entries[1].flag, Some(log::Flag::Decide));
+        assert!(entries[1].body.contains("tests/b.rs::checks_b"));
+        assert!(!entries[1].body.contains("tests/a.rs::checks_a"));
     }
 }

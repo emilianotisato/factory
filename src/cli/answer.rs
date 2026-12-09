@@ -769,6 +769,7 @@ mod tests {
                 path: "tests/existing_test.rs".into(),
                 test_name: Some("sample_test".into()),
                 deleted: false,
+                kind: crate::testguard::Kind::DeletedTest,
             }]);
             let title = answers::block_title(&format!(
                 "{} tests/existing_test.rs",

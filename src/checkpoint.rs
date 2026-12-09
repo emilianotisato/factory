@@ -247,17 +247,20 @@ pub fn run(
         leaks = leaks_section(&base, scanned);
         crate::testguard::sync_allow_answers(run, &feature_dir)?;
         let base_ref = commit::resolve_base_ref(&lane_dir, Some(&base))?;
-        let violations =
-            crate::testguard::check(&lane_dir, &base_ref, &run.state().authorized_tests)?;
-        if !violations.is_empty() {
-            let summary = violations
+        let (blocking, modified) = crate::testguard::partition(crate::testguard::check(
+            &lane_dir,
+            &base_ref,
+            &run.state().authorized_tests,
+        )?);
+        if !blocking.is_empty() {
+            let summary = blocking
                 .iter()
                 .map(|v| v.path.as_str())
                 .collect::<Vec<_>>()
                 .join(", ");
             let title =
                 answers::block_title(&format!("{} {}", crate::testguard::BLOCK_PREFIX, summary));
-            let body = crate::testguard::format_block_body(&violations);
+            let body = crate::testguard::format_block_body(&blocking);
             let id = answers::add_block(&feature_dir, None, Some("checkpoint"), &title, &body)?;
             run.emit(EventKind::CheckpointBlocked {
                 n,
@@ -273,6 +276,19 @@ pub fn run(
                 id,
                 fresh: true,
             });
+        }
+        if !modified.is_empty() {
+            let summary = modified
+                .iter()
+                .map(crate::testguard::Violation::token)
+                .collect::<Vec<_>>()
+                .join(", ");
+            say(
+                out,
+                &format!(
+                    "checkpoint {n}: unlisted pre-existing test edit(s) deferred to polish review — {summary}"
+                ),
+            )?;
         }
         break;
     }

@@ -733,6 +733,35 @@ impl Pack {
         spawn: u32,
         lane_env: &[(String, String)],
     ) -> Result<Pack> {
+        Self::for_polish_with_modified(
+            docs,
+            board,
+            run_dir,
+            default_branch,
+            feature_branch,
+            collected,
+            retro_template,
+            packs_dir,
+            spawn,
+            lane_env,
+            &[],
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn for_polish_with_modified(
+        docs: &Docs,
+        board: &Status,
+        run_dir: &Path,
+        default_branch: &str,
+        feature_branch: &str,
+        collected: &str,
+        retro_template: &str,
+        packs_dir: &Path,
+        spawn: u32,
+        lane_env: &[(String, String)],
+        modified_tests: &[crate::testguard::Violation],
+    ) -> Result<Pack> {
         let feature = format!("{:03}", board.number);
         let inner = docs.gate_inner()?;
         let prd_rel = format!("{}/prd.md", board.dir);
@@ -776,15 +805,20 @@ impl Pack {
             PR_BODY.trim_end()
         );
         // Two header lines: the polish stub reads the run dir from the second.
-        let mut sections = vec![
-            branch,
-            format!("# Collected\n\n{}", collected.trim_end()),
+        let mut sections = vec![branch, format!("# Collected\n\n{}", collected.trim_end())];
+        if !modified_tests.is_empty() {
+            sections.push(format!(
+                "# Modified pre-existing tests\n\n{}",
+                crate::testguard::format_modified_section(modified_tests).trim_end()
+            ));
+        }
+        sections.extend([
             log_section(docs, board)?,
             retro,
             pr_body,
             format!("# Contract\n\n{}", contract.trim_end()),
             format!("# Autonomy\n\n{}", autonomy()),
-        ];
+        ]);
         push_lane_env(&mut sections, lane_env);
         sections.push(format!(
             "# Inner loop\n\n{}",

@@ -219,3 +219,55 @@ fn authorized_tests_snapshot_blocks_unlisted_test_edits_and_persists_allow_for_r
         serde_json::json!(["tests/a.rs", "tests/b.rs"])
     );
 }
+
+#[test]
+fn unlisted_test_edit_flows_to_polish_pack_without_blocking() {
+    let fx = Fixture::new("authorized-tests-polish-pack");
+    fs::create_dir_all(fx.path().join("tests")).unwrap();
+    fs::write(
+        fx.path().join("tests/existing_test.rs"),
+        "#[test]\nfn sample_test() {\n    assert_eq!(1, 1);\n}\n",
+    )
+    .unwrap();
+    fx.git(&["add", "tests/existing_test.rs"]);
+    fx.git(&["commit", "-q", "-m", "seed existing test"]);
+
+    let base = fx.git(&["rev-parse", "HEAD"]).trim().to_string();
+    fs::write(
+        fx.path().join("tests/existing_test.rs"),
+        "#[test]\nfn sample_test() {\n    assert_eq!(1, 2);\n}\n",
+    )
+    .unwrap();
+    fx.git(&["add", "tests/existing_test.rs"]);
+    fx.git(&["commit", "-q", "-m", "update existing assertion"]);
+
+    let (blocking, modified) =
+        testguard::partition(testguard::check(fx.path(), &base, &[]).unwrap());
+    assert!(blocking.is_empty(), "{blocking:?}");
+    assert_eq!(modified.len(), 1, "{modified:?}");
+    assert_eq!(modified[0].kind, testguard::Kind::Modified);
+
+    let docs = factory::docs::Docs::open(fx.path()).unwrap();
+    let board = docs.status("001").unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let pack = factory::pack::Pack::for_polish_with_modified(
+        &docs,
+        &board,
+        tmp.path(),
+        "main",
+        "feat/fixture",
+        "## Plan\n\n## Leaks\n\nverdict: clean\n",
+        "# Retro\n",
+        &tmp.path().join("packs"),
+        1,
+        &[],
+        &modified,
+    )
+    .unwrap();
+    let text = fs::read_to_string(&pack.path).unwrap();
+    assert!(text.contains("# Modified pre-existing tests"), "{text}");
+    assert!(
+        text.contains("- `tests/existing_test.rs::sample_test`"),
+        "{text}"
+    );
+}
