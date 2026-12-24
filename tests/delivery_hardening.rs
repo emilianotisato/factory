@@ -289,7 +289,7 @@ fn checkpoint_defers_pending_slice_frs_and_bundle_carries_prove_rules() {
     assert_unique_passage(
         "slice/SKILL.md narrow form",
         &slice,
-        "Each form a slice adds gets one empty submit and one narrow-screen drive (375 px).",
+        "Each form a slice adds gets one empty submit and one narrow-screen drive (375px).",
     );
     assert_unique_passage(
         "slice/SKILL.md option seed",

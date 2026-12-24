@@ -44,7 +44,7 @@ _(What is true today, with `file:line`. Then the decision, with its date. Then t
 |---|---|---|---|
 | FR-1 | _(the user path that proves it — not "tests pass")_ | _(screenshot, transcript, read-back)_ | no |
 
-_(Every FR gets a row. "Human?" is yes only for a judgment a machine cannot make — feel, copy, mobile — and those rows are all `qa-guide.md` is generated from.)_
+_(Every FR gets a row. Write viewport widths as `375px` so the checkpoint requires a capture for each named width. "Human?" is yes only for a judgment a machine cannot make — feel, copy, mobile — and those rows are all `qa-guide.md` is generated from.)_
 
 ## 6. Slices
 

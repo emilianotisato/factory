@@ -560,7 +560,7 @@ pub fn run(
             }
             if !unproven.is_empty() {
                 happened += &format!(
-                    "`{}/cp-{n}/` holds no non-empty directory for row(s) {rows}; a link or a file counts as missing. \
+                    "`{}/cp-{n}/` holds no evidence for row(s) {rows}; a link, a file, or a capture not named with a width its row names counts as missing. \
                      The disk decides, whatever a record's **Prove:** line says. ",
                     evidence.display()
                 );
@@ -570,7 +570,7 @@ pub fn run(
                 "**Happened:** the driver handed checkpoint {n} slices {handed} and {line}; {happened}\
                  The record was sent back once and the second worker's record was short again.\n\
                  **Options:** 1. read the last checkpoint worker's stream under `{dir}/`, fix what made it drop them and answer this block — a fresh checkpoint is handed the slices still unverified; \
-                 2. drive the rows by hand, save each one's evidence under `{evidence}/cp-<n>/<key>/`, add a record naming the slices (`factory docs log add {feature} --kind checkpoint --phase checkpoint --slice <last> --covers {covers_csv}`) and answer this block — a record written after this block is the owner's and stands.\n\
+                 2. drive the rows by hand, save each one's evidence under `{evidence}/cp-<n>/<key>/` (name each capture with its width when a row names widths), add a record naming the slices (`factory docs log add {feature} --kind checkpoint --phase checkpoint --slice <last> --covers {covers_csv}`) and answer this block — a record written after this block is the owner's and stands.\n\
                  **Recommended:** 1 — two workers dropping the same slices or rows points at the pack or the contract, not at one forgetful worker.\n",
                 handed = pad_list(&covers),
                 line = handed_line(&pack.rows),
@@ -1628,29 +1628,75 @@ fn settle(
 
 pub use crate::evidence::rotate_stale_evidence;
 
-/// The keys of the handed rows not marked human whose `cp-{n}/<key>/` under `evidence` is missing or empty.
-/// `evidence`, `cp-{n}` and `<key>` must be real directories, not links, and `<key>` must hold an entry that is not a
-/// link, so no link can lend another dir's files.
+/// The handed rows whose `cp-{n}/<key>/` under `evidence` is missing or empty, as bare keys, and the rows lacking,
+/// for some of their widths, a regular file directly in that directory whose name carries the width as a whole
+/// digit run, as `key (375px, …)`.
+/// `evidence`, `cp-{n}` and `<key>` must be real directories, not links, and entries must not be links.
 fn unproven_rows(evidence: &Path, n: u32, rows: &[QaRow]) -> Vec<String> {
     let real_dir = |p: &Path| fs::symlink_metadata(p).is_ok_and(|m| m.is_dir());
     let cp = evidence.join(format!("cp-{n}"));
     let base = real_dir(evidence) && real_dir(&cp);
     rows.iter()
-        .filter(|r| !r.human)
-        .filter(|r| {
+        .filter_map(|r| {
             let dir = cp.join(&r.key);
-            !(base
-                && real_dir(&dir)
-                && fs::read_dir(&dir).is_ok_and(|mut entries| {
-                    entries.any(|e| {
-                        e.ok()
-                            .and_then(|e| e.file_type().ok())
-                            .is_some_and(|t| !t.is_symlink())
-                    })
-                }))
+            if !(base && real_dir(&dir)) {
+                return Some(r.key.clone());
+            }
+            let Ok(entries) = fs::read_dir(&dir) else {
+                return Some(r.key.clone());
+            };
+            let mut has_real = false;
+            let mut regular_files = Vec::new();
+            for entry in entries.flatten() {
+                let Ok(ft) = entry.file_type() else {
+                    continue;
+                };
+                if ft.is_symlink() {
+                    continue;
+                }
+                has_real = true;
+                if ft.is_file() {
+                    regular_files.push(entry.file_name().to_string_lossy().into_owned());
+                }
+            }
+            if !has_real {
+                return Some(r.key.clone());
+            }
+            if r.widths.is_empty() {
+                return None;
+            }
+            let missing: Vec<String> = r
+                .widths
+                .iter()
+                .filter(|w| !regular_files.iter().any(|name| name_has_width(name, **w)))
+                .map(|w| format!("{w}px"))
+                .collect();
+            if missing.is_empty() {
+                None
+            } else {
+                Some(format!("{} ({})", r.key, missing.join(", ")))
+            }
         })
-        .map(|r| r.key.clone())
         .collect()
+}
+
+fn name_has_width(name: &str, width: u32) -> bool {
+    let bytes = name.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if !bytes[i].is_ascii_digit() {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            i += 1;
+        }
+        if name[start..i].parse::<u32>().ok() == Some(width) {
+            return true;
+        }
+    }
+    false
 }
 
 const SKIP_WALK_DIRS: &[&str] = &["vendor", "node_modules", "target", "dist", ".git"];
@@ -1853,9 +1899,6 @@ fn missing_named_tests(tree: &Path, rows: &[QaRow]) -> Vec<MissingNamedTests> {
     let mut row_tokens: Vec<(&str, Vec<String>)> = Vec::new();
     let mut remaining: Vec<String> = Vec::new();
     for r in rows {
-        if r.human {
-            continue;
-        }
         let Some(proof) = r.proof.as_deref() else {
             continue;
         };
@@ -2025,23 +2068,20 @@ fn handed_line(rows: &[QaRow]) -> String {
     if rows.is_empty() {
         return "0 rows handed".to_string();
     }
-    let keys = |human: bool| -> Vec<&str> {
-        rows.iter()
-            .filter(|r| r.human == human)
-            .map(|r| r.key.as_str())
-            .collect()
-    };
+    let all: Vec<&str> = rows.iter().map(|r| r.key.as_str()).collect();
+    let human: Vec<&str> = rows
+        .iter()
+        .filter(|r| r.human)
+        .map(|r| r.key.as_str())
+        .collect();
     let mut line = format!(
-        "{} row{} handed",
+        "{} row{} handed, evidence owed for {}",
         rows.len(),
-        if rows.len() == 1 { "" } else { "s" }
+        if rows.len() == 1 { "" } else { "s" },
+        all.join(", "),
     );
-    let (owed, deferred) = (keys(false), keys(true));
-    if !owed.is_empty() {
-        line += &format!(", evidence owed for {}", owed.join(", "));
-    }
-    if !deferred.is_empty() {
-        line += &format!(", deferred (Human? = yes): {}", deferred.join(", "));
+    if !human.is_empty() {
+        line += &format!("; a person also judges {}", human.join(", "));
     }
     line
 }
@@ -2476,6 +2516,7 @@ mod tests {
             key: k.to_string(),
             human: false,
             proof: Some(proof.to_string()),
+            widths: Vec::new(),
         };
         let rows = vec![
             row("A", "run VendoredTest"),
@@ -2497,6 +2538,70 @@ mod tests {
             keys,
             ["A", "B", "C", "D", "F", "G", "H", "I"],
             "{missing:?}"
+        );
+    }
+
+    #[test]
+    fn a_capture_counts_for_a_width_only_by_a_whole_digit_run() {
+        let tmp = tempfile::tempdir().unwrap();
+        let evidence = tmp.path().join("evidence");
+        let cp = evidence.join("cp-1");
+        let outside = tmp.path().join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("375.png"), "linked").unwrap();
+
+        let row = |key: &str, widths: &[u32]| QaRow {
+            key: key.to_string(),
+            human: false,
+            proof: None,
+            widths: widths.to_vec(),
+        };
+
+        fs::create_dir_all(cp.join("ok")).unwrap();
+        fs::write(cp.join("ok/home-375.png"), "shot").unwrap();
+
+        fs::create_dir_all(cp.join("substr")).unwrap();
+        fs::write(cp.join("substr/13750.png"), "shot").unwrap();
+
+        fs::create_dir_all(cp.join("link-only")).unwrap();
+        fs::create_dir_all(cp.join("link-with-file")).unwrap();
+        fs::write(cp.join("link-with-file/home-1280.png"), "shot").unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(outside.join("375.png"), cp.join("link-only/375.png"))
+                .unwrap();
+            std::os::unix::fs::symlink(outside.join("375.png"), cp.join("link-with-file/375.png"))
+                .unwrap();
+        }
+
+        fs::create_dir_all(cp.join("subdir/375")).unwrap();
+
+        fs::create_dir_all(cp.join("no-widths")).unwrap();
+        fs::write(cp.join("no-widths/proof.txt"), "log").unwrap();
+
+        fs::create_dir_all(cp.join("empty")).unwrap();
+
+        let rows = vec![
+            row("ok", &[375]),
+            row("substr", &[375]),
+            row("link-only", &[375]),
+            row("link-with-file", &[1280, 375]),
+            row("subdir", &[375]),
+            row("no-widths", &[]),
+            row("empty", &[1280, 375]),
+            row("missing", &[375]),
+        ];
+
+        assert_eq!(
+            unproven_rows(&evidence, 1, &rows),
+            [
+                "substr (375px)",
+                "link-only",
+                "link-with-file (375px)",
+                "subdir (375px)",
+                "empty",
+                "missing",
+            ]
         );
     }
 

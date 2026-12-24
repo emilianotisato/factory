@@ -81,6 +81,7 @@ Proof standards. A proof that skips one is incomplete:
 - Mock only where a production boundary already isolates the external system ({the AI provider, Firecrawl, Postmark}).
 - A dry-run or test mode is verified by observing what it actually skips (files, network, git refs), never by trusting its name.
 - UI proof = an ARIA snapshot plus a screenshot with the app identity visible. CLI proof = command, stdout, stderr, exit code. Mutation proof = a read-only second view of the stored value.
+- A check that something is absent (a selector matches nothing, a count is 0, a line is missing) runs its positive twin in the same script: the same selector, run as the role or state that should see it, matches at least once. A negative check with no twin is vacuous and does not count as evidence.
 
 Record with every artifact: the feature id, the entry point used, the run id. An unreachable path is reported with the attempted command and the unmet precondition — never as verified through a different path.
 

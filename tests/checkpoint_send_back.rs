@@ -313,9 +313,9 @@ fn a_missing_named_test_blocks_and_a_present_one_closes() {
     let row_d = row_key(4);
     let sentence = "a stored credential never appears in a response or a log line";
 
-    // 1. Prose run-rows, apostrophes, non-run rows, and Human? = yes rows all reach CheckpointDone.
+    // 1. Prose run-rows, apostrophes, and non-run rows all reach CheckpointDone.
     {
-        let fx = Fixture::new("named-test-prose-and-exempt");
+        let fx = Fixture::new("named-test-prose-and-non-run");
         fx.chain();
         let table = proof_table(&[
             (
@@ -325,7 +325,7 @@ fn a_missing_named_test_blocks_and_a_present_one_closes() {
             ),
             (2, "run inspect the worker's notes", "no"),
             (3, "browser: check PendingTrayTimingTest", "no"),
-            (4, "run PendingTrayTimingTest", "yes"),
+            (4, "run check mobile tray layout", "yes"),
         ]);
         qa_plan(
             &fx,
@@ -623,4 +623,56 @@ fn a_missing_named_test_blocks_and_a_present_one_closes() {
             "re-checking orphan_record_holds must not duplicate the open block"
         );
     }
+
+    // 6. A Human? = yes run row naming a missing test blocks on the first miss.
+    {
+        let fx = Fixture::new("named-test-human-miss");
+        fx.chain();
+        let table = proof_table(&[(1, "run PendingTrayTimingTest", "yes")]);
+        qa_plan(
+            &fx,
+            &table.iter().map(String::as_str).collect::<Vec<_>>(),
+            &format!("the {row_a} row."),
+        );
+        fx.write_plan(&[done(), done(), json!({"outcome": "checkpoint"})]);
+        let dir = start(&fx);
+        wait_waiting_owner(&dir, 90);
+
+        assert_eq!(cp_calls(&fx).len(), 1, "must block without send-back");
+        assert!(events_of_kind(&dir, "checkpoint_done").is_empty());
+        let blocks = fx.log_of("block");
+        assert_eq!(blocks.len(), 1, "{blocks:?}");
+        let body = blocks[0]["body"].as_str().unwrap();
+        assert!(
+            body.contains(&format!("`{row_a}` (`PendingTrayTimingTest`)")),
+            "{body}"
+        );
+    }
+}
+
+#[test]
+fn template_proof_header_blocks_on_missing_named_test() {
+    let fx = Fixture::new("named-test-template-header");
+    fx.chain();
+    let row_a = row_key(1);
+    let row = format!("| {row_a} | run PendingTrayTimingTest | transcript | no |");
+    let table = [
+        "| FR | Proof on the real surface | Evidence | Human? |",
+        "|---|---|---|---|",
+        row.as_str(),
+    ];
+    qa_plan(&fx, &table, &format!("the {row_a} row."));
+    fx.write_plan(&[done(), done(), json!({"outcome": "checkpoint"})]);
+    let dir = start(&fx);
+    wait_waiting_owner(&dir, 90);
+
+    assert_eq!(cp_calls(&fx).len(), 1, "must block without send-back");
+    assert!(events_of_kind(&dir, "checkpoint_done").is_empty());
+    let blocks = fx.log_of("block");
+    assert_eq!(blocks.len(), 1, "{blocks:?}");
+    let body = blocks[0]["body"].as_str().unwrap();
+    assert!(
+        body.contains(&format!("`{row_a}` (`PendingTrayTimingTest`)")),
+        "{body}"
+    );
 }

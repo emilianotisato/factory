@@ -618,7 +618,7 @@ fn slice_skill_carries_ui_prove_rules() {
     assert_unique_passage(
         "slice/SKILL.md narrow form",
         &text,
-        "Each form a slice adds gets one empty submit and one narrow-screen drive (375 px).",
+        "Each form a slice adds gets one empty submit and one narrow-screen drive (375px).",
     );
     assert_unique_passage(
         "slice/SKILL.md option seed",
@@ -775,4 +775,44 @@ fn polish_contract_treats_missing_status_or_retro_as_dead() {
         retro.contains("not written") && retro.contains("blocked"),
         "RETRO line must restrict `not written` to `blocked`: {retro}"
     );
+}
+
+#[test]
+fn negative_checks_carry_a_positive_twin() {
+    let passage = "A check that something is absent (a selector matches nothing, a count is 0, a line is missing) runs its positive twin in the same script: the same selector, run as the role or state that should see it, matches at least once. A negative check with no twin is vacuous and does not count as evidence.";
+    let template =
+        fs::read_to_string(root().join("skills/harness/references/skill-template.md")).unwrap();
+    assert_unique_passage("harness skill-template proof standards", &template, passage);
+    let checkpoint = fs::read_to_string(root().join("assets/contract-checkpoint.md")).unwrap();
+    assert_unique_passage("assets/contract-checkpoint.md", &checkpoint, passage);
+}
+
+#[test]
+fn acceptance_lines_name_a_red_if_the_builder_runs() {
+    let slice = fs::read_to_string(root().join("skills/slice/SKILL.md")).unwrap();
+    assert_unique_passage(
+        "skills/slice/SKILL.md",
+        &slice,
+        "Under each build task's Acceptance (code or skill text; not the scaffold's Verify and Prove tasks), write `red if: <the smallest one-line change to the code under test that breaks the behavior>`. For a skill-text Acceptance, `red if:` is deleting the quoted passage.",
+    );
+    let scaffold = fs::read_to_string(root().join("assets/docs/slice.scaffold.md")).unwrap();
+    assert_unique_passage("assets/docs/slice.scaffold.md", &scaffold, "red if:");
+    assert_unique_passage(
+        "assets/docs/slice.scaffold.md",
+        &scaffold,
+        "red if: _(the smallest one-line change to the code under test that breaks the behavior)_",
+    );
+    let contract = fs::read_to_string(root().join("assets/contract-slice.md")).unwrap();
+    let bullet = "- Red check: for each `red if:`, apply the change, run only the named test, see it red, revert, see it green. Revert by editing that one change back, never with `git checkout`, `git restore` or `git stash`: the slice's work is uncommitted and goes with it. Green counts only when the run reports the named test passed, not zero tests matched. Progress lists each as `red if: <test> — red, reverted`. A test that stays green under its mutation is fixed before the slice is done. Mutation runs are not inner-loop runs: they do not count toward the inner loop's runs or reds, its three-attempts rule, or the `INNER:` line.";
+    assert_unique_passage("assets/contract-slice.md", &contract, bullet);
+    assert_unique_passage("assets/contract-slice.md", &contract, "not inner-loop runs");
+}
+
+#[test]
+fn widths_are_written_with_px() {
+    let passage = "Write viewport widths as `375px` so the checkpoint requires a capture for each named width.";
+    let prd = fs::read_to_string(root().join("skills/prd/SKILL.md")).unwrap();
+    assert_unique_passage("skills/prd/SKILL.md", &prd, passage);
+    let scaffold = fs::read_to_string(root().join("assets/docs/prd.scaffold.md")).unwrap();
+    assert_unique_passage("assets/docs/prd.scaffold.md", &scaffold, passage);
 }

@@ -6,6 +6,7 @@ The feature's `state.toml` and `log.jsonl` are written through the tool only, ne
 
 Do:
 - build the slice tasks in order
+- Red check: for each `red if:`, apply the change, run only the named test, see it red, revert, see it green. Revert by editing that one change back, never with `git checkout`, `git restore` or `git stash`: the slice's work is uncommitted and goes with it. Green counts only when the run reports the named test passed, not zero tests matched. Progress lists each as `red if: <test> — red, reverted`. A test that stays green under its mutation is fixed before the slice is done. Mutation runs are not inner-loop runs: they do not count toward the inner loop's runs or reds, its three-attempts rule, or the `INNER:` line.
 - Verify: run the inner-loop command given under `# Inner loop` below **in the foreground, and time every run** — never background it and never end your turn while it runs. A targeted test run uses the stack's quiet flag too, as the inner loop does, so only failures and the summary print. Red → fix and rerun; 3 attempts on the same failure → block.
 - Do not run the full gate and do not drive the harness: both happen at the checkpoint that covers this slice. Leave the Prove task's rows named for it.
 - **Progress**: what was built · inner-loop runs, red runs, minutes, and what a red run caught · deliberate deviations

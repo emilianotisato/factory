@@ -1,0 +1,19 @@
+status = "shipped"
+reviewed = "2026-12-22"
+reviewed_head = "7db3fd330789f028b70201d957ebd4d36201e4f1"
+shipped = "2026-12-22"
+
+[slices.1]
+status = "done"
+lane = 1
+depends_on = []
+
+[slices.2]
+status = "done"
+lane = 1
+depends_on = [1]
+
+[slices.3]
+status = "done"
+lane = 2
+depends_on = [1]

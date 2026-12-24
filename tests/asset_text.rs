@@ -103,7 +103,8 @@ fn checkpoint_evidence_goes_in_one_directory_per_row_key() {
     for needle in [
         "Each row's evidence lives in its own directory, `$FACTORY_EVIDENCE/cp-{n}/<key>/`, where `<key>` is the `key:` the row carries under `# QA rows`",
         "a harness that saves elsewhere copies what it wrote into the row's directory",
-        "every row not marked `(deferred: Human? = yes)` left a non-empty directory there",
+        "every handed row left a non-empty directory there, a real directory holding files, not links, and sends the checkpoint back when one did not; a Human row also goes to a person",
+        "A row whose key carries `widths:` also needs, for each width, a regular file directly in its directory, not in a subdirectory, whose name holds that number as a whole digit run (`home-375.png`); a citation file counts for a width only when its name carries it too (`gate-transcript-375.txt`).",
     ] {
         assert_unique_passage("checkpoint Prove step", prove, needle);
     }
@@ -114,9 +115,25 @@ fn checkpoint_evidence_goes_in_one_directory_per_row_key() {
     );
     for needle in [
         "lists each handed row by its key with its evidence (`<key>: cp-{n}/<key>/<file>`)",
-        "a deferred row as `<key>: deferred (Human? = yes)`",
+        "a Human row as `<key>: cp-{n}/<key>/<file> (Human? = yes)`",
         "reads `0 rows handed` when the pack handed none",
     ] {
         assert_unique_passage("checkpoint Record step", record, needle);
+    }
+}
+
+#[test]
+fn checkpoint_prove_covers_dates_observations_and_in_place_states() {
+    let prove = line_starting(
+        "the checkpoint contract",
+        pack::CONTRACT_CHECKPOINT,
+        "2. **Prove**",
+    );
+    for needle in [
+        "A proof whose expected result depends on today runs under two dates, a weekday and a weekend day, or computes its expectation from the app's own clock.",
+        "Anything wrong you see while driving is a defect even when no row names it: fix it like a failing row and list it under **Fixed**, or block when you cannot fix it.",
+        "An accessibility row first opens each in-place state the covered slices add (an edit form, a composer, a dialog), then checks.",
+    ] {
+        assert_unique_passage("checkpoint Prove step", prove, needle);
     }
 }

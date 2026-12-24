@@ -22,6 +22,8 @@
 
 **Acceptance:** _(a test that could fail — what it asserts, on what input)_
 
+red if: _(the smallest one-line change to the code under test that breaks the behavior)_
+
 ### 2. Verify — medium — blocked by: 1
 {{GATE}} _(the inner loop; the full gate runs at this slice's checkpoint)_
 
