@@ -241,3 +241,104 @@ fn install_refuses_a_factory_marketplace_from_elsewhere_and_installs_over_projec
         ]
     );
 }
+
+fn seed_stale_mod(fx: &Fixture, mods: &Path, plugin: serde_json::Value, stuck: bool) {
+    let mut state = serde_json::json!({
+        "marketplaces": [{
+            "name": "factory",
+            "source": "directory",
+            "path": mods.to_str().unwrap(),
+        }],
+        "plugins": [plugin],
+    });
+    if stuck {
+        state["stuck"] = serde_json::json!(true);
+    }
+    fs::write(fx.stub_dir().join("plugins.json"), state.to_string()).unwrap();
+}
+
+#[test]
+fn a_stale_live_mod_is_updated_and_verified() {
+    for (label, version, shown) in [
+        ("old", Some("0.13.2"), "0.13.2"),
+        ("unversioned", None, "unknown"),
+    ] {
+        let fx = Fixture::new(&format!("cockpit-install-stale-{label}"));
+        let home = tempfile::tempdir().unwrap();
+        let mods = fx.data_dir().join("mods");
+        let mut entry = serde_json::json!({
+            "id": "factory-cockpit@factory",
+            "scope": "user",
+            "enabled": true,
+        });
+        if let Some(v) = version {
+            entry["version"] = serde_json::json!(v);
+        }
+        seed_stale_mod(&fx, &mods, entry, false);
+
+        let out = install(&fx, home.path(), None);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success(),
+            "{label}: {stdout}{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
+            plugin_calls(&fx),
+            vec![
+                argv(&["plugin", "marketplace", "list", "--json"]),
+                argv(&["plugin", "list", "--json"]),
+                argv(&["plugin", "marketplace", "update", "factory"]),
+                argv(&[
+                    "plugin",
+                    "update",
+                    "factory-cockpit@factory",
+                    "--scope",
+                    "user",
+                ]),
+                argv(&["plugin", "list", "--json"]),
+            ],
+            "{label}"
+        );
+        assert!(
+            stdout.contains(&format!("updated {shown} → {}", env!("CARGO_PKG_VERSION"))),
+            "{label}: {stdout}"
+        );
+        assert_eq!(
+            stdout.lines().last(),
+            Some("restart open Claude Code sessions to load it"),
+            "{label}: {stdout}"
+        );
+    }
+}
+
+#[test]
+fn an_update_that_does_not_move_the_version_fails_loudly() {
+    let fx = Fixture::new("cockpit-install-stuck");
+    let home = tempfile::tempdir().unwrap();
+    let mods = fx.data_dir().join("mods");
+    seed_stale_mod(
+        &fx,
+        &mods,
+        serde_json::json!({
+            "id": "factory-cockpit@factory",
+            "version": "0.13.2",
+            "scope": "user",
+            "enabled": true,
+        }),
+        true,
+    );
+
+    let out = install(&fx, home.path(), None);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "expected non-zero exit");
+    assert!(stderr.contains("still 0.13.2"), "{stderr}");
+    assert!(
+        stderr.contains("claude plugin marketplace update factory"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("claude plugin update factory-cockpit@factory --scope user"),
+        "{stderr}"
+    );
+}
