@@ -43,3 +43,31 @@ The leaks check had nothing to catch: no added comment or name points at the pla
 ## Score
 
 4. One FR, one slice, green throughout. Polish found one real defect the slice's recon had waved through, and fixed it, but the fix ships without a regression test because setup has no seam to stub `claude`.
+
+## Numbers
+
+<!-- factory:numbers -->
+| role | workers | own | subagents | weighted | minutes | turns |
+|---|---:|---:|---:|---:|---:|---:|
+| build | 1 | 266928 | — | 266928 | 6 | 21 |
+| checkpoint | 1 | 177244 | 0 | 177244 | 1 | 12 |
+| polish | 1 | 362511 | 124326 | 486837 | 11 | 22 |
+| total | 3 | 806683 | 124326 | 931009 | 18 | 55 |
+
+Knobs: build agy:gemini-4-neon-high/high user · fix claude:opus/high user · checkpoint claude:opus/high user · polish claude:opus/high user · budget 30000000 default · lanes 4 · factory 0.22.1 · agy 1.5.25 · claude 2.1.337
+
+Hypothesis: none
+
+quality: gate_red 0 · worker_gate_red 0 · fix_commits 0 · ci_red_rounds 0 · ci_reruns 0 · findings high=0 medium=1 low=9 fixed=5 parked=2 · decisions 1 decide 0 blocks 0
+
+Pack (build): slice 7154 · prd_sections 5637 · log 53 · outline 7787 · lookup 1115 · contract 3540 · autonomy 9186 · lane_env 200 · inner_loop 191 · total 34863 · start_context 12918
+
+Compared with:
+
+| run | feature | weighted | slices | per slice | lines changed | per line | comment share | id hits |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| 041-20261225-31e7 (this run) | 041 | 931009 | 1 | 931009 | 520 | 1790 | 1.1% | 0 |
+| 040-20261222-934f | 040 | 2384945 | 3 | 794982 | 1049 | 2274 | 1.6% | 0 |
+| 039-20261222-e705 | 039 | 5193060 | 4 | 1298265 | 2230 | 2329 | 0.8% | 0 |
+| 038-20261205-8160 | 038 | 949431 | 1 | 949431 | 896 | 1060 | 3.0% | 0 |
+<!-- /factory:numbers -->
