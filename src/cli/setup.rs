@@ -880,7 +880,13 @@ fn cockpit_step(
         edits.push(set("cockpit", "provider", p.as_str()));
     }
     if chosen == Some(Provider::Claude) && q.yes("Install/update Claude Code cockpit mod? [y/N]")? {
-        q.failed |= crate::cli::cockpit::install(&paths::data_dir().join("mods"), q.out)? != 0;
+        match crate::cli::cockpit::install(&paths::data_dir().join("mods"), q.out) {
+            Ok(code) => q.failed |= code != 0,
+            Err(e) => {
+                q.say(&format!("cockpit mod: {e}"))?;
+                q.failed = true;
+            }
+        }
     }
     if let Some(repo) = env.repo.as_deref() {
         let verdict = skills::verdict(repo);

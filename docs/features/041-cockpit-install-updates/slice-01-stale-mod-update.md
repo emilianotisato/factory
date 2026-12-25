@@ -80,3 +80,10 @@ red if: the version comparison is dropped, so a stale entry takes the `already i
 Row from `prd.md` § QA plan: **FR-1**. Run `a_stale_live_mod_is_updated_and_verified`, `an_update_that_does_not_move_the_version_fails_loudly` and `install_writes_the_marketplace_once_and_rewrites_the_mod`, and keep the transcript. It is proven below the UI: the real cache is the owner's, checked after release (prd §4).
 
 **Acceptance:** after the checkpoint, the row has its test transcript as evidence.
+
+**Code-review fixes (2026-12-25).**
+- `factory setup` quit on a cockpit install error. The still-stale `Err` (and any `claude` error from the new update calls) went through `install(...)?` in `cockpit_step`, so setup exited before `save` and dropped the provider choice and the later steps. It now prints `cockpit mod: <error>`, marks the run failed and carries on (AD-1).
+- The doc comment on `install` read as advice to run `claude plugin update` by hand and hid the new `Err`. It now says the code moves a stale install and errors when the version does not move.
+- `UPDATE` sat beside `MARKETPLACE_UPDATE` without saying which update it ran; it is `PLUGIN_UPDATE`.
+- The `claude` stub's header said `marketplace update` recorded state, and its branch took any name. The header now says what each verb sets, and `marketplace update` fails for a marketplace that was never added, as the real CLI does.
+- The unversioned-entry test checked only stdout, so skipping the update calls would have passed. It is now a case of `a_stale_live_mod_is_updated_and_verified`, which pins the full call list for both seeds.

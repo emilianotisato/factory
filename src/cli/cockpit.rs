@@ -15,7 +15,7 @@ pub const MARKETPLACE: &str = "factory";
 pub const PLUGIN: &str = "factory-cockpit@factory";
 const INSTALL: [&str; 5] = ["plugin", "install", PLUGIN, "--scope", "user"];
 const MARKETPLACE_UPDATE: [&str; 4] = ["plugin", "marketplace", "update", MARKETPLACE];
-const UPDATE: [&str; 5] = ["plugin", "update", PLUGIN, "--scope", "user"];
+const PLUGIN_UPDATE: [&str; 5] = ["plugin", "update", PLUGIN, "--scope", "user"];
 const CRATE_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 enum Outcome {
@@ -39,7 +39,8 @@ fn say(out: &mut dyn Write, line: &str) -> Result<()> {
     writeln!(out, "{line}").map_err(io("stdout"))
 }
 
-/// `dir` becomes a folder marketplace; Claude Code loads a cached copy per version, so an upgrade needs `claude plugin update`.
+/// `dir` becomes a folder marketplace. Claude Code loads a cached copy per version, so a user-scope install
+/// at another version is moved with `claude plugin update`; an `Err` when its version does not move.
 pub fn install(dir: &Path, out: &mut dyn Write) -> Result<i32> {
     write_marketplace(dir)?;
     say(
@@ -147,7 +148,7 @@ fn register(dir: &Path, out: &mut dyn Write) -> Result<Outcome> {
         }
         Some(p) => {
             let old = p["version"].as_str().unwrap_or("unknown");
-            if claude(&MARKETPLACE_UPDATE)?.is_none() || claude(&UPDATE)?.is_none() {
+            if claude(&MARKETPLACE_UPDATE)?.is_none() || claude(&PLUGIN_UPDATE)?.is_none() {
                 return Ok(Outcome::NoClaude);
             }
             let Some(plugins) = claude(&list)? else {
@@ -164,7 +165,7 @@ fn register(dir: &Path, out: &mut dyn Write) -> Result<Outcome> {
                     "{PLUGIN} is still {got} after update, want {CRATE_VERSION}; \
                      run: claude {} && claude {}",
                     MARKETPLACE_UPDATE.join(" "),
-                    UPDATE.join(" ")
+                    PLUGIN_UPDATE.join(" ")
                 )))
             }
         }

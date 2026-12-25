@@ -259,53 +259,57 @@ fn seed_stale_mod(fx: &Fixture, mods: &Path, plugin: serde_json::Value, stuck: b
 
 #[test]
 fn a_stale_live_mod_is_updated_and_verified() {
-    let fx = Fixture::new("cockpit-install-stale");
-    let home = tempfile::tempdir().unwrap();
-    let mods = fx.data_dir().join("mods");
-    seed_stale_mod(
-        &fx,
-        &mods,
-        serde_json::json!({
+    for (label, version, shown) in [
+        ("old", Some("0.13.2"), "0.13.2"),
+        ("unversioned", None, "unknown"),
+    ] {
+        let fx = Fixture::new(&format!("cockpit-install-stale-{label}"));
+        let home = tempfile::tempdir().unwrap();
+        let mods = fx.data_dir().join("mods");
+        let mut entry = serde_json::json!({
             "id": "factory-cockpit@factory",
-            "version": "0.13.2",
             "scope": "user",
             "enabled": true,
-        }),
-        false,
-    );
+        });
+        if let Some(v) = version {
+            entry["version"] = serde_json::json!(v);
+        }
+        seed_stale_mod(&fx, &mods, entry, false);
 
-    let out = install(&fx, home.path(), None);
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(
-        out.status.success(),
-        "{stdout}{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert_eq!(
-        plugin_calls(&fx),
-        vec![
-            argv(&["plugin", "marketplace", "list", "--json"]),
-            argv(&["plugin", "list", "--json"]),
-            argv(&["plugin", "marketplace", "update", "factory"]),
-            argv(&[
-                "plugin",
-                "update",
-                "factory-cockpit@factory",
-                "--scope",
-                "user",
-            ]),
-            argv(&["plugin", "list", "--json"]),
-        ]
-    );
-    assert!(
-        stdout.contains(&format!("updated 0.13.2 → {}", env!("CARGO_PKG_VERSION"))),
-        "{stdout}"
-    );
-    assert_eq!(
-        stdout.lines().last(),
-        Some("restart open Claude Code sessions to load it"),
-        "{stdout}"
-    );
+        let out = install(&fx, home.path(), None);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success(),
+            "{label}: {stdout}{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
+            plugin_calls(&fx),
+            vec![
+                argv(&["plugin", "marketplace", "list", "--json"]),
+                argv(&["plugin", "list", "--json"]),
+                argv(&["plugin", "marketplace", "update", "factory"]),
+                argv(&[
+                    "plugin",
+                    "update",
+                    "factory-cockpit@factory",
+                    "--scope",
+                    "user",
+                ]),
+                argv(&["plugin", "list", "--json"]),
+            ],
+            "{label}"
+        );
+        assert!(
+            stdout.contains(&format!("updated {shown} → {}", env!("CARGO_PKG_VERSION"))),
+            "{label}: {stdout}"
+        );
+        assert_eq!(
+            stdout.lines().last(),
+            Some("restart open Claude Code sessions to load it"),
+            "{label}: {stdout}"
+        );
+    }
 }
 
 #[test]
@@ -336,39 +340,5 @@ fn an_update_that_does_not_move_the_version_fails_loudly() {
     assert!(
         stderr.contains("claude plugin update factory-cockpit@factory --scope user"),
         "{stderr}"
-    );
-}
-
-#[test]
-fn an_entry_without_a_version_is_treated_as_stale() {
-    let fx = Fixture::new("cockpit-install-no-version");
-    let home = tempfile::tempdir().unwrap();
-    let mods = fx.data_dir().join("mods");
-    seed_stale_mod(
-        &fx,
-        &mods,
-        serde_json::json!({
-            "id": "factory-cockpit@factory",
-            "scope": "user",
-            "enabled": true,
-        }),
-        false,
-    );
-
-    let out = install(&fx, home.path(), None);
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(
-        out.status.success(),
-        "{stdout}{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert!(
-        stdout.contains(&format!("updated unknown → {}", env!("CARGO_PKG_VERSION"))),
-        "{stdout}"
-    );
-    assert_eq!(
-        stdout.lines().last(),
-        Some("restart open Claude Code sessions to load it"),
-        "{stdout}"
     );
 }

@@ -78,10 +78,11 @@
 // A `claude plugin …` call is recorded, then answered from
 // $FACTORY_STUB_DIR/plugins.json and never starts a worker stream: the two
 // `list --json` calls print what `marketplace add` (the name in the folder's
-// .claude-plugin/marketplace.json), `install` (reading version from the
-// marketplace's cockpit/.claude-plugin/plugin.json, or '0.0.0'), `marketplace
-// update`, and `update` (advancing the entry's version unless `stuck: true`)
-// recorded.
+// .claude-plugin/marketplace.json) and `install` marked present. `install` and
+// `update` set the entry's version from the marketplace's
+// cockpit/.claude-plugin/plugin.json, or '0.0.0'; `update` leaves it alone when
+// plugins.json holds `stuck: true`. `marketplace update` changes no state and
+// fails, like the real CLI, for a marketplace that was never added.
 const fs = require('node:fs')
 const path = require('node:path')
 const crypto = require('node:crypto')
@@ -867,7 +868,7 @@ function plugin(args) {
     state.marketplaces = [...state.marketplaces, { name, source: 'directory', path: words[2] }]
     writeAtomic(file, JSON.stringify(state, null, 2))
   } else if (verb === 'marketplace update' && words[2]) {
-    // Recorded above; real CLI refreshes the marketplace metadata in place.
+    if (!state.marketplaces.some((m) => m.name === words[2])) fail(1, `marketplace ${words[2]} not found`)
   } else if (verb === 'install' && words[1]) {
     const scope = args.includes('--scope') ? args[args.indexOf('--scope') + 1] : 'user'
     const version = pluginFolderVersion(state, words[1])
