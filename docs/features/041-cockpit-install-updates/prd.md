@@ -65,7 +65,7 @@ No row is human, so there is no `qa-guide.md`.
 
 ## 5. Slices
 
-_(Not sliced yet. Run `/slice`, or write "No slices — build straight from this document" if it is small.)_
+One slice, because a `factory` run builds it: stub answers for the update calls, then the stale-entry update and its re-check in `register`. One branch (`feat/cockpit-install-updates`), one PR, one commit, Prove at the final checkpoint. No QA row is human, so there is no `qa-guide.md`.
 
 ## 6. Non-goals
 
