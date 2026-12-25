@@ -14,6 +14,15 @@ use crate::{Error, Result, paths};
 pub const MARKETPLACE: &str = "factory";
 pub const PLUGIN: &str = "factory-cockpit@factory";
 const INSTALL: [&str; 5] = ["plugin", "install", PLUGIN, "--scope", "user"];
+const MARKETPLACE_UPDATE: [&str; 4] = ["plugin", "marketplace", "update", MARKETPLACE];
+const UPDATE: [&str; 5] = ["plugin", "update", PLUGIN, "--scope", "user"];
+const CRATE_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+enum Outcome {
+    NoClaude,
+    Ready,
+    Updated,
+}
 
 #[derive(Subcommand, Debug, Clone)]
 pub enum CockpitVerb {
@@ -30,28 +39,36 @@ fn say(out: &mut dyn Write, line: &str) -> Result<()> {
     writeln!(out, "{line}").map_err(io("stdout"))
 }
 
-/// `dir` becomes a folder marketplace: Claude Code reads it in place, so a rewrite reaches a session on `/reload-plugins`.
+/// `dir` becomes a folder marketplace; Claude Code loads a cached copy per version, so an upgrade needs `claude plugin update`.
 pub fn install(dir: &Path, out: &mut dyn Write) -> Result<i32> {
     write_marketplace(dir)?;
     say(
         out,
         &format!("wrote {}", paths::shell_word(&dir.to_string_lossy())),
     )?;
-    if register(dir, out)? {
-        say(out, "run /reload-plugins in open sessions")?;
-        return Ok(0);
+    match register(dir, out)? {
+        Outcome::Ready => {
+            say(out, "run /reload-plugins in open sessions")?;
+            Ok(0)
+        }
+        Outcome::Updated => {
+            say(out, "restart open Claude Code sessions to load it")?;
+            Ok(0)
+        }
+        Outcome::NoClaude => {
+            say(out, "claude is not on PATH; run these by hand:")?;
+            say(
+                out,
+                &format!(
+                    "  claude plugin marketplace add {}",
+                    paths::shell_word(&dir.to_string_lossy())
+                ),
+            )?;
+            say(out, &format!("  claude {}", INSTALL.join(" ")))?;
+            say(out, "then run /reload-plugins in open sessions")?;
+            Ok(1)
+        }
     }
-    say(out, "claude is not on PATH; run these by hand:")?;
-    say(
-        out,
-        &format!(
-            "  claude plugin marketplace add {}",
-            paths::shell_word(&dir.to_string_lossy())
-        ),
-    )?;
-    say(out, &format!("  claude {}", INSTALL.join(" ")))?;
-    say(out, "then run /reload-plugins in open sessions")?;
-    Ok(1)
 }
 
 fn write_marketplace(dir: &Path) -> Result<()> {
@@ -82,11 +99,10 @@ fn write(path: &Path, text: &str) -> Result<()> {
     fs::write(path, text).map_err(io(path.display().to_string()))
 }
 
-/// `false` when `claude` is not on PATH.
-fn register(dir: &Path, out: &mut dyn Write) -> Result<bool> {
+fn register(dir: &Path, out: &mut dyn Write) -> Result<Outcome> {
     let list = ["plugin", "marketplace", "list", "--json"];
     let Some(markets) = claude(&list)? else {
-        return Ok(false);
+        return Ok(Outcome::NoClaude);
     };
     match find(&markets, &list, |m| m["name"] == MARKETPLACE)? {
         Some(m) if m["source"] == "directory" && same_dir(&m["path"], dir) => {
@@ -108,31 +124,62 @@ fn register(dir: &Path, out: &mut dyn Write) -> Result<bool> {
                 dir.as_os_str(),
             ];
             if claude(&add)?.is_none() {
-                return Ok(false);
+                return Ok(Outcome::NoClaude);
             }
             say(out, &format!("marketplace {MARKETPLACE}: added"))?;
         }
     }
     let list = ["plugin", "list", "--json"];
     let Some(plugins) = claude(&list)? else {
-        return Ok(false);
+        return Ok(Outcome::NoClaude);
     };
-    match find(&plugins, &list, |p| {
-        p["id"] == PLUGIN && p["scope"] == "user"
-    })? {
-        Some(p) if p["enabled"] == false => say(
-            out,
-            &format!("{PLUGIN}: installed but disabled; run: claude plugin enable {PLUGIN}"),
-        )?,
-        Some(_) => say(out, &format!("{PLUGIN}: already installed"))?,
+    match user_plugin(&plugins, &list)? {
+        Some(p) if p["enabled"] == false => {
+            say(
+                out,
+                &format!("{PLUGIN}: installed but disabled; run: claude plugin enable {PLUGIN}"),
+            )?;
+            Ok(Outcome::Ready)
+        }
+        Some(p) if p["version"].as_str() == Some(CRATE_VERSION) => {
+            say(out, &format!("{PLUGIN}: already installed"))?;
+            Ok(Outcome::Ready)
+        }
+        Some(p) => {
+            let old = p["version"].as_str().unwrap_or("unknown");
+            if claude(&MARKETPLACE_UPDATE)?.is_none() || claude(&UPDATE)?.is_none() {
+                return Ok(Outcome::NoClaude);
+            }
+            let Some(plugins) = claude(&list)? else {
+                return Ok(Outcome::NoClaude);
+            };
+            let current = user_plugin(&plugins, &list)?
+                .and_then(|p| p["version"].as_str().map(str::to_owned));
+            if current.as_deref() == Some(CRATE_VERSION) {
+                say(out, &format!("{PLUGIN}: updated {old} → {CRATE_VERSION}"))?;
+                Ok(Outcome::Updated)
+            } else {
+                let got = current.as_deref().unwrap_or("unknown");
+                Err(Error::Msg(format!(
+                    "{PLUGIN} is still {got} after update, want {CRATE_VERSION}; \
+                     run: claude {} && claude {}",
+                    MARKETPLACE_UPDATE.join(" "),
+                    UPDATE.join(" ")
+                )))
+            }
+        }
         None => {
             if claude(&INSTALL)?.is_none() {
-                return Ok(false);
+                return Ok(Outcome::NoClaude);
             }
             say(out, &format!("{PLUGIN}: installed at user scope"))?;
+            Ok(Outcome::Ready)
         }
     }
-    Ok(true)
+}
+
+fn user_plugin(text: &str, args: &[&str]) -> Result<Option<Value>> {
+    find(text, args, |p| p["id"] == PLUGIN && p["scope"] == "user")
 }
 
 fn same_dir(path: &Value, dir: &Path) -> bool {

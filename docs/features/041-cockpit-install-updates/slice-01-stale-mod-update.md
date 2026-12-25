@@ -3,7 +3,7 @@
 **Source**: [`prd.md`](prd.md) → §2 root cause, §3 FR-1, §4 QA plan. **Depends on**: — (the only slice)
 **Created**: 2026-12-25
 
-**Progress**: _(written as it lands — what was built, the gate numbers, what a review caught)_
+**Progress**: Updated `tests/stubs/claude` (`plugin()`) to record the marketplace folder's `plugin.json` version on `install`, accept `marketplace update`, and advance the entry's version on `update` unless `stuck: true`; updated `src/cli/cockpit.rs` (`register` returns `Outcome::{NoClaude, Ready, Updated}`, stale or unversioned user-scope entries run `marketplace update`, `update --scope user`, and re-list to verify or fail loudly with both commands, and updated the `install` doc comment); added `a_stale_live_mod_is_updated_and_verified`, `an_update_that_does_not_move_the_version_fails_loudly`, and `an_entry_without_a_version_is_treated_as_stale` in `tests/cockpit_install.rs`. red if: `install_writes_the_marketplace_once_and_rewrites_the_mod` — red, reverted; red if: `a_stale_live_mod_is_updated_and_verified` — red, reverted. Inner loop: 1 run, 0 red, 3.2 min — caught: nothing. No deviations.
 
 **Slice**: Today `factory cockpit install` stops at "already installed" while Claude Code keeps loading an old cached copy of the mod. After this slice, an installed user-scope entry whose version differs from the crate's is updated through Claude's own CLI. The version is then re-read, and the command fails loudly when it did not move. Nothing else about install changes.
 

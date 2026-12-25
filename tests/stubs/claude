@@ -78,7 +78,10 @@
 // A `claude plugin …` call is recorded, then answered from
 // $FACTORY_STUB_DIR/plugins.json and never starts a worker stream: the two
 // `list --json` calls print what `marketplace add` (the name in the folder's
-// .claude-plugin/marketplace.json) and `install` marked present.
+// .claude-plugin/marketplace.json), `install` (reading version from the
+// marketplace's cockpit/.claude-plugin/plugin.json, or '0.0.0'), `marketplace
+// update`, and `update` (advancing the entry's version unless `stuck: true`)
+// recorded.
 const fs = require('node:fs')
 const path = require('node:path')
 const crypto = require('node:crypto')
@@ -838,6 +841,16 @@ function fail(code, msg) {
   process.exit(code)
 }
 
+function pluginFolderVersion(state, id) {
+  const at = id.indexOf('@')
+  const marketName = at === -1 ? null : id.slice(at + 1)
+  const market = marketName ? state.marketplaces.find((m) => m.name === marketName) : null
+  if (!market?.path) return '0.0.0'
+  const manifest = path.join(market.path, 'cockpit', '.claude-plugin', 'plugin.json')
+  if (!fs.existsSync(manifest)) return '0.0.0'
+  return JSON.parse(fs.readFileSync(manifest, 'utf8')).version ?? '0.0.0'
+}
+
 function plugin(args) {
   const file = path.join(stubDir, 'plugins.json')
   const state = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : { marketplaces: [], plugins: [] }
@@ -853,10 +866,22 @@ function plugin(args) {
     const name = JSON.parse(fs.readFileSync(manifest, 'utf8')).name
     state.marketplaces = [...state.marketplaces, { name, source: 'directory', path: words[2] }]
     writeAtomic(file, JSON.stringify(state, null, 2))
+  } else if (verb === 'marketplace update' && words[2]) {
+    // Recorded above; real CLI refreshes the marketplace metadata in place.
   } else if (verb === 'install' && words[1]) {
     const scope = args.includes('--scope') ? args[args.indexOf('--scope') + 1] : 'user'
-    state.plugins = [...state.plugins, { id: words[1], version: '0.0.0', scope, enabled: true }]
+    const version = pluginFolderVersion(state, words[1])
+    state.plugins = [...state.plugins, { id: words[1], version, scope, enabled: true }]
     writeAtomic(file, JSON.stringify(state, null, 2))
+  } else if (verb === 'update' && words[1]) {
+    const scope = args.includes('--scope') ? args[args.indexOf('--scope') + 1] : 'user'
+    if (!state.stuck) {
+      const version = pluginFolderVersion(state, words[1])
+      state.plugins = state.plugins.map((p) =>
+        p.id === words[1] && p.scope === scope ? { ...p, version } : p,
+      )
+      writeAtomic(file, JSON.stringify(state, null, 2))
+    }
   } else {
     fail(64, `claude plugin ${args.join(' ')}: not a call the stub answers`)
   }
