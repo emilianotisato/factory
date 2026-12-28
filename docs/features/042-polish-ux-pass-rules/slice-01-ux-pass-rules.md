@@ -5,6 +5,12 @@
 
 **Progress**: Updated `skills/polish/SKILL.md` (§1 two hazards during `/ux` drive, one-message foreground batch with `/ux` inside an Agent subagent, 10-minute grace reason, second-batch rule for late fallbacks, fallback brief forbidding test runs; §5 post-fix UX re-drive before the gate) and `skills/ux/SKILL.md` (§3 checkpoint-file stand-in rule, always-live checks, `$FACTORY_EVIDENCE` presence and `git log` staleness checks). Updated `polish_starts_ux_first_and_holds_tests` and added five passage tests in `tests/skills_bundle.rs`; bumped version to 0.22.3 across `Cargo.toml`, `Cargo.lock` (`factory` package only), and `mods/cockpit` files, and relocked `skills/bundle.lock`. Red checks: `red if: polish_names_the_two_hazards_while_ux_drives — red, reverted`; `red if: polish_waits_for_ux_in_one_foreground_batch — red, reverted`; `red if: ux_cites_checkpoint_files_only_for_checks_they_answer — red, reverted`; `red if: polish_redrives_flagged_states_before_the_gate — red, reverted`; `red if: polish_fallback_brief_forbids_test_runs — red, reverted`; `red if: the_mod_carries_the_crates_version — red, reverted`. Inner loop: 1 run, 0 red, 4 min — caught: nothing. No deviations. Prove rows left for checkpoint: FR-1, FR-2, FR-3, FR-4, FR-5.
 
+- Checkpoint 1 evidence FR-1: `cp-1/FR-1/transcript.txt`, `cp-1/FR-1/gate-transcript.txt`
+- Checkpoint 1 evidence FR-2: `cp-1/FR-2/transcript.txt`, `cp-1/FR-2/gate-transcript.txt`
+- Checkpoint 1 evidence FR-3: `cp-1/FR-3/transcript.txt`, `cp-1/FR-3/gate-transcript.txt`
+- Checkpoint 1 evidence FR-4: `cp-1/FR-4/transcript.txt`, `cp-1/FR-4/gate-transcript.txt`
+- Checkpoint 1 evidence FR-5: `cp-1/FR-5/transcript.txt`, `cp-1/FR-5/gate-transcript.txt`
+
 **Slice**: Today `/polish` §1 bans every test and fix while `/ux` drives, and gives a reason that no longer matches the risk. It never says how an unattended worker waits, and its fallback brief lets a reviewer run tests. `/ux` also re-captures states a checkpoint already captured, and nothing re-checks a screen after its fix. After this slice, all five rules are stated in the skill text, each pinned by an exactly-once passage test, and the version is bumped to 0.22.3 so the bundle relocks. No code under `src/` changes.
 
 ## Current code / environment
