@@ -139,7 +139,7 @@ A checkpoint file counts only when both hold:
 
 ## 10. Slices
 
-_(Not sliced yet. Run `/slice`, or write "No slices — build straight from this document" if it is small.)_
+One slice, `slice-01-ux-pass-rules`, because a `factory` run builds it and every FR edits `skills/polish/SKILL.md` or `skills/ux/SKILL.md`, and all edit `tests/skills_bundle.rs`. It lands the five text rules, each pinned by its own exactly-once passage test, then bumps to 0.22.3 and relocks the bundle. One checkpoint at the end runs the full gate and the five `run` rows. One branch (`feat/polish-ux-pass-rules`), one PR, one commit per slice. No QA row is Human, so there is no `qa-guide.md`.
 
 ## 11. Non-goals
 
