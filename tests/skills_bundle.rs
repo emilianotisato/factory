@@ -820,6 +820,7 @@ fn polish_names_the_two_hazards_while_ux_drives() {
         "edits a file the running build or the harness's freshness check reads (the frontend sources a bundle is built from)",
         "A briefed reviewer (the local review, the security pass) may confirm a claim with a test run that touches no database the drive uses.",
         "When that is unclear, the safe reading is that it does.",
+        "Put both hazards in the local review's and the security pass's prompts",
         "in the same batch",
     ] {
         assert_unique_passage("polish §1", &collect, needle);
@@ -844,9 +845,16 @@ fn polish_waits_for_ux_in_one_foreground_batch() {
         "background work gets at most a 10-minute grace, then it is stopped",
         "nothing polls, sleeps or reads a subagent transcript.",
         "The batch starts after the plan is known",
+        "They run side by side, and the turn resumes when the last one returns",
+        "those fallback subagents join the batch",
+        "read the file when it exits; the review batch below starts then.",
     ] {
         assert_unique_passage("polish §1", &collect, needle);
     }
+    assert!(
+        !collect.contains("the local review can run meanwhile"),
+        "polish §1 must not start the local review before the batch"
+    );
 }
 
 #[test]
@@ -857,6 +865,10 @@ fn ux_cites_checkpoint_files_only_for_checks_they_answer() {
         "Every other check on that state runs live: contrast from computed colours, measured widths, tab order, focus.",
         "it exists under `$FACTORY_EVIDENCE` (when it is not on disk — an attended polish or a later run — drive everything)",
         "`git log` shows no commit after that checkpoint's `docs(NNN): checkpoint n` commit touching the files that render the surface",
+        "the checkpoint commit itself touches none of them, since it carries fixes made after its captures",
+        "`git status` shows none of them changed, since a polish fix is not committed yet",
+        "Before driving, read the checkpoint files the slices' Progress lines name.",
+        "States no file shows are driven and captured as usual.",
     ] {
         assert_unique_passage("ux §3", &drive, needle);
     }

@@ -158,3 +158,10 @@ prd §9 QA plan rows, all `run` rows proven below the UI (the skill text is the 
 - FR-5: `cargo test --test skills_bundle polish_fallback_brief_forbids_test_runs`
 
 **Acceptance:** after the checkpoint, each of the five rows has a transcript under its `cp-1/<key>/` directory, named in this slice's Progress.
+
+**Code-review fixes (2026-12-29).**
+
+- **Collect timing.** Polish §1 said the local review "can run meanwhile" during a background collect, while the new batch rule starts it only once the plan is known. Workers would have guessed which rule applied, which is the problem #39 reported. §1 now says the review batch starts when the collect exits.
+- **Briefed reviewers were never told about the hazards.** §1 let "a briefed reviewer" run a DB-free test, but no prompt carried the hazards, so a security subagent could still wipe the drive's database (#38). The local review and security prompts now carry both hazards. Those reviewers "stay clear of both" instead of being called "read-only" right after the test-run allowance.
+- **Stale checkpoint captures counted as fresh (AD-1).** The `git log` test in ux §3 missed two cases: fixes the checkpoint commits along with its captures, and polish fixes that are not committed yet. Without them, the post-fix re-drive would have graded a fix against the screenshot taken before it. The checkpoint commit and `git status` now count, and so do shared styles and layouts.
+- **Unpinned rules.** The tests now pin "States no file shows are driven and captured as usual", the read-before-drive line, the side-by-side and fallback-join sentences, the new hazard-brief and collect-timing lines, and the absence of "the local review can run meanwhile".
