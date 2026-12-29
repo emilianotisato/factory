@@ -44,3 +44,31 @@ Leaks: nothing it should have caught. The diff adds no comments, and every new n
 ## Score
 
 4. A small text change shipped green on the first pass. Review found four real defects in the new rules, all fixed. One point off because the PRD's own FR-2 carried a clause that can never fire, and only the review caught it.
+
+## Numbers
+
+<!-- factory:numbers -->
+| role | workers | own | subagents | weighted | minutes | turns |
+|---|---:|---:|---:|---:|---:|---:|
+| build | 1 | 534536 | — | 534536 | 8 | 41 |
+| checkpoint | 1 | 112039 | 0 | 112039 | 1 | 7 |
+| polish | 1 | 360199 | 183390 | 543589 | 12 | 18 |
+| total | 3 | 1006774 | 183390 | 1190164 | 21 | 66 |
+
+Knobs: build agy:gemini-4-neon-high/high user · fix claude:opus/high user · checkpoint claude:opus/high user · polish claude:opus/high user · budget 30000000 default · lanes 4 · factory 0.22.2 · agy 1.5.25 · claude 2.1.337
+
+Hypothesis: none
+
+quality: gate_red 0 · worker_gate_red 0 · fix_commits 0 · ci_red_rounds 0 · ci_reruns 0 · findings high=1 medium=5 low=5 fixed=6 parked=4 · decisions 2 decide 1 blocks 0
+
+Pack (build): slice 13798 · prd_sections 14103 · log 53 · outline 8276 · lookup 1115 · contract 3540 · autonomy 9186 · lane_env 200 · inner_loop 191 · total 50462 · start_context 12920
+
+Compared with:
+
+| run | feature | weighted | slices | per slice | lines changed | per line | comment share | id hits |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| 042-20261228-b4be (this run) | 042 | 1190164 | 1 | 1190164 | 540 | 2204 | 0.0% | 0 |
+| 041-20261225-31e7 | 041 | 931009 | 1 | 931009 | 520 | 1790 | 1.1% | 0 |
+| 040-20261222-934f | 040 | 2384945 | 3 | 794982 | 1049 | 2274 | 1.6% | 0 |
+| 039-20261222-e705 | 039 | 5193060 | 4 | 1298265 | 2230 | 2329 | 0.8% | 0 |
+<!-- /factory:numbers -->
