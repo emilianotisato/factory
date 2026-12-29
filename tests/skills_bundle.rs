@@ -407,11 +407,6 @@ fn polish_starts_ux_first_and_holds_tests() {
     let first = collect.find("**Start `/ux` first").expect("ux first");
     let local = collect.find("**Local review first**").expect("local");
     assert!(first < local, "the UX start comes after the local review");
-    assert_unique_passage(
-        "polish §1",
-        &collect,
-        "Run no test and no fix in that checkout until the UX pass returns",
-    );
     let fix = section("polish/SKILL.md", "## 5. Fix", "## 6.");
     assert_unique_passage("polish §5", &fix, "Fixes start after the UX pass returns");
 }
@@ -815,4 +810,100 @@ fn widths_are_written_with_px() {
     assert_unique_passage("skills/prd/SKILL.md", &prd, passage);
     let scaffold = fs::read_to_string(root().join("assets/docs/prd.scaffold.md")).unwrap();
     assert_unique_passage("assets/docs/prd.scaffold.md", &scaffold, passage);
+}
+
+#[test]
+fn polish_names_the_two_hazards_while_ux_drives() {
+    let collect = section("polish/SKILL.md", "## 1.", "## 2.");
+    for needle in [
+        "writes the database the driven app reads (a test run that uses it, a migration, a seeder)",
+        "edits a file the running build or the harness's freshness check reads (the frontend sources a bundle is built from)",
+        "A briefed reviewer (the local review, the security pass) may confirm a claim with a test run that touches no database the drive uses.",
+        "When that is unclear, the safe reading is that it does.",
+        "Put both hazards in the local review's and the security pass's prompts",
+        "in the same batch",
+    ] {
+        assert_unique_passage("polish §1", &collect, needle);
+    }
+    assert!(
+        !collect.contains("Run no test and no fix in that checkout until the UX pass returns"),
+        "polish §1 must drop the blanket test/fix ban"
+    );
+    assert!(
+        !collect.contains("in the order below"),
+        "polish §1 must drop \"in the order below\""
+    );
+}
+
+#[test]
+fn polish_waits_for_ux_in_one_foreground_batch() {
+    let collect = section("polish/SKILL.md", "## 1.", "## 2.");
+    for needle in [
+        "In one message, start each reviewer that applies as a foreground call: an Agent subagent whose task is to run `/ux`, the security subagent, and the local review (`code-review`).",
+        "Run it inside an Agent subagent rather than via a Skill call, because a Skill call runs `/ux` inline on the main thread",
+        "when a collect that is still running ends up owing them, they run as a second foreground batch after the first one returns.",
+        "background work gets at most a 10-minute grace, then it is stopped",
+        "nothing polls, sleeps or reads a subagent transcript.",
+        "The batch starts after the plan is known",
+        "They run side by side, and the turn resumes when the last one returns",
+        "those fallback subagents join the batch",
+        "read the file when it exits; the review batch below starts then.",
+    ] {
+        assert_unique_passage("polish §1", &collect, needle);
+    }
+    assert!(
+        !collect.contains("the local review can run meanwhile"),
+        "polish §1 must not start the local review before the batch"
+    );
+}
+
+#[test]
+fn ux_cites_checkpoint_files_only_for_checks_they_answer() {
+    let drive = section("ux/SKILL.md", "### 3.", "### 4.");
+    for needle in [
+        "A checkpoint file stands in for a fresh capture of a state only for the checks its content answers: a screenshot answers layout, overflow and whether the state exists; an ARIA snapshot answers accessible names and colour-only state.",
+        "Every other check on that state runs live: contrast from computed colours, measured widths, tab order, focus.",
+        "it exists under `$FACTORY_EVIDENCE` (when it is not on disk — an attended polish or a later run — drive everything)",
+        "`git log` shows no commit after that checkpoint's `docs(NNN): checkpoint n` commit touching the files that render the surface",
+        "the checkpoint commit itself touches none of them, since it carries fixes made after its captures",
+        "`git status` shows none of them changed, since a polish fix is not committed yet",
+        "Before driving, read the checkpoint files the slices' Progress lines name.",
+        "States no file shows are driven and captured as usual.",
+    ] {
+        assert_unique_passage("ux §3", &drive, needle);
+    }
+}
+
+#[test]
+fn polish_redrives_flagged_states_before_the_gate() {
+    let fix = section("polish/SKILL.md", "## 5. Fix", "## 6.");
+    let subagent = "When a fix lands for a state `/ux` flagged, start a fresh foreground Agent subagent that runs `/ux` on exactly those states.";
+    for needle in [
+        subagent,
+        "Its brief carries the first pass's findings for those states, their capture paths, and the fix's diff.",
+        "The result checks that Fix item; it does not open a new collector.",
+        "If a flagged state is still broken, or the fix broke it a new way, fix it again inside the same Fix item; any other finding is parked (§6).",
+        "When no UX fix lands, there is no re-drive.",
+    ] {
+        assert_unique_passage("polish §5", &fix, needle);
+    }
+    let redrive = fix.find(subagent).expect("re-drive passage");
+    let gate = fix
+        .find("factory docs gate --run --full")
+        .expect("gate command");
+    assert!(redrive < gate, "UX re-drive must come before the gate run");
+}
+
+#[test]
+fn polish_fallback_brief_forbids_test_runs() {
+    let collect = section("polish/SKILL.md", "## 1.", "## 2.");
+    assert_unique_passage(
+        "polish §1",
+        &collect,
+        "Read-only: no git switch, checkout, stash, or test runs (a UX drive may own the database).",
+    );
+    assert!(
+        !collect.contains("Read-only: no git switch, checkout or stash."),
+        "polish §1 fallback brief must forbid test runs"
+    );
 }
