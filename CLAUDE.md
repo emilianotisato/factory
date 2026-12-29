@@ -1,6 +1,6 @@
 # factory
 
-The `factory` CLI, built and dogfooded in this repo. `.claude/skills/` links into `skills/`, so a skill edit here is live at once; releasing it takes a version bump, a tag and `factory skills update`.
+The `factory` CLI, built and dogfooded in this repo. `.claude/skills/` links into `skills/`, so a skill edit here is live at once; releasing it takes a version bump, a tag and `factory skills update`. The bump also moves the cockpit pins, so a PRD that edits a skill lists `mods/cockpit/tests/cockpit.test.tsx` in `authorized_tests` (PRD-037 blocked on it, PRD-042 logged it as an AD).
 
 - **Tests read fixtures, never this repo's live `docs/`.** A test that counts `docs/ideas` or the index goes red on any docs commit.
 - **After a merge, run `factory upgrade`** (or `factory upgrade --edge` for the latest rolling `main` build). Use `cargo install --path . --locked` only when testing unmerged local changes; lanes still run the installed binary.
