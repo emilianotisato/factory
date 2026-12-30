@@ -107,7 +107,7 @@ fn role_rows(db: &Db, run_id: &str) -> Result<BTreeMap<String, RoleRow>> {
             workers: 1,
             own: p.weighted_own,
             sub: p.weighted_sub,
-            ms: n(w.duration_ms),
+            ms: report::worker_ms(w),
             turns: n(w.num_turns),
         };
         rows.entry(p.role.clone()).or_default().add(&one);

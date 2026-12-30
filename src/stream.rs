@@ -393,7 +393,9 @@ impl Collector {
             StreamEvent::Result(r) => {
                 let s = &mut self.summary;
                 s.has_result = true;
-                s.usage = r.usage.clone();
+                if let Some(u) = &r.usage {
+                    add_usage(s.usage.get_or_insert_with(Default::default), u);
+                }
                 s.model_usage = r.model_usage.clone();
                 s.num_turns = Some(self.own_turns.len() as u64 + self.anonymous_turns);
                 s.duration_ms = r.duration_ms;
@@ -1629,5 +1631,42 @@ mod tests {
             );
         }
         assert_eq!(s.num_turns, Some(2));
+    }
+
+    #[test]
+    fn a_claude_stream_with_several_results_sums_their_usage() {
+        let multi = [
+            r#"{"type":"result","duration_ms":195991,"num_turns":32,"total_cost_usd":13.15535340000001,"terminal_reason":"completed","usage":{"input_tokens":56,"cache_creation_input_tokens":136923,"cache_read_input_tokens":3375247,"output_tokens":21061,"output_tokens_details":{"thinking_tokens":7534}}}"#,
+            r#"{"type":"result","duration_ms":1631,"num_turns":1,"total_cost_usd":13.15535340000001,"terminal_reason":"completed","usage":{"input_tokens":4,"cache_creation_input_tokens":2726,"cache_read_input_tokens":148627,"output_tokens":109,"output_tokens_details":{"thinking_tokens":24}}}"#,
+            r#"{"type":"result","duration_ms":16815,"num_turns":2,"total_cost_usd":13.15535340000001,"terminal_reason":"completed","usage":{"input_tokens":6,"cache_creation_input_tokens":4576,"cache_read_input_tokens":305654,"output_tokens":1674,"output_tokens_details":{"thinking_tokens":1184}}}"#,
+        ]
+        .join("\n");
+        let (_, s) = parse(&multi);
+        let u = s.usage.as_ref().expect("usage");
+        assert_eq!(u.input_tokens, Some(66));
+        assert_eq!(u.cache_creation_input_tokens, Some(144_225));
+        assert_eq!(u.cache_read_input_tokens, Some(3_829_528));
+        assert_eq!(u.output_tokens, Some(22_844));
+        assert_eq!(u.thinking(), Some(8_742));
+        assert_eq!(s.cost_usd, Some(13.15535340000001));
+        assert_eq!(s.duration_ms, Some(16_815));
+        assert_eq!(s.num_turns, Some(0));
+
+        let single = r#"{"type":"result","duration_ms":16815,"num_turns":2,"total_cost_usd":1.5,"terminal_reason":"completed","usage":{"input_tokens":6,"cache_creation_input_tokens":4576,"cache_read_input_tokens":305654,"output_tokens":1674,"output_tokens_details":{"thinking_tokens":1184}}}"#;
+        let (_, s) = parse(single);
+        let u = s.usage.as_ref().expect("single usage");
+        assert_eq!(u.input_tokens, Some(6));
+        assert_eq!(u.cache_creation_input_tokens, Some(4_576));
+        assert_eq!(u.cache_read_input_tokens, Some(305_654));
+        assert_eq!(u.output_tokens, Some(1_674));
+        assert_eq!(u.thinking(), Some(1_184));
+
+        let no_usage = r#"{"type":"result","duration_ms":100,"terminal_reason":"completed"}"#;
+        let (_, s) = parse(no_usage);
+        assert!(s.usage.is_none());
+
+        let with_trailing_empty = [single, no_usage].join("\n");
+        let (_, s) = parse(&with_trailing_empty);
+        assert_eq!(s.usage.as_ref().and_then(|u| u.output_tokens), Some(1_674));
     }
 }
