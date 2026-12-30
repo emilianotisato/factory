@@ -42,3 +42,31 @@ Leaks check: clean on this branch. No comment or name it should have caught.
 ## Score
 
 4. Five FRs landed as written, and every Prove row was driven fresh. Polish fixed three real parser and fallback defects and parked two design gaps that both reviewers found independently. It lost a point because the PRD rested FR-1 on an unverified `ended_at` claim.
+
+## Numbers
+
+<!-- factory:numbers -->
+| role | workers | own | subagents | weighted | minutes | turns |
+|---|---:|---:|---:|---:|---:|---:|
+| build | 3 | 1069082 | — | 1069082 | 20 | 79 |
+| checkpoint | 1 | 251785 | 0 | 251785 | 5 | 18 |
+| polish | 1 | 581791 | 248339 | 830130 | 13 | 31 |
+| total | 5 | 1902657 | 248339 | 2150996 | 38 | 128 |
+
+Knobs: build agy:gemini-4-neon-high/high user · fix claude:opus/high user · checkpoint claude:opus/high user · polish claude:opus/high user · budget 30000000 default · lanes 4 · factory 0.22.3 · agy 1.5.25 · claude 2.1.337
+
+Hypothesis: none
+
+quality: gate_red 0 · worker_gate_red 0 · fix_commits 0 · ci_red_rounds 0 · ci_reruns 0 · findings high=0 medium=3 low=5 fixed=3 parked=2 · decisions 0 decide 0 blocks 0
+
+Pack (build): slice 16136 · prd_sections 14672 · log 53 · outline 11271 · lookup 1115 · contract 3540 · autonomy 9186 · lane_env 200 · inner_loop 191 · total 56363 · start_context 12971
+
+Compared with:
+
+| run | feature | weighted | slices | per slice | lines changed | per line | comment share | id hits |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| 047-20261230-023d (this run) | 047 | 2150996 | 3 | 716999 | 1084 | 1984 | 1.0% | 0 |
+| 042-20261228-b4be | 042 | 1190164 | 1 | 1190164 | 540 | 2204 | 0.0% | 0 |
+| 041-20261225-31e7 | 041 | 931009 | 1 | 931009 | 520 | 1790 | 1.1% | 0 |
+| 040-20261222-934f | 040 | 2384945 | 3 | 794982 | 1049 | 2274 | 1.6% | 0 |
+<!-- /factory:numbers -->
