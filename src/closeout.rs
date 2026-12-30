@@ -1492,7 +1492,7 @@ fn ship(
         )?;
         stood_in(run, STAND_IN_RETRO, &retro_rel)?;
     }
-    retro_row(run, board, &report)?;
+    retro_row(run, board, &report, Some(crate::docs::scaffold::today()))?;
     if let Err(e) = retro::write(&retro, &retro::numbers(run.db(), run.id().as_str(), &repo)?) {
         say(out, &format!("ship: no ## Numbers written — {e}"))?;
     }
@@ -1520,13 +1520,13 @@ fn ship(
 }
 
 /// `score` stays null: the upsert keeps one the polish worker or the owner already set.
-fn retro_row(run: &Run, board: &Status, r: &Report) -> Result<()> {
+fn retro_row(run: &Run, board: &Status, r: &Report, shipped_at: Option<String>) -> Result<()> {
     let n = |v: u64| Some(v as i64);
     run.db().upsert_retro(&RetroRow {
         repo: run.state().repo.to_string_lossy().into_owned(),
         feature: board.number,
         slug: board.slug.clone(),
-        shipped_at: Some(crate::docs::scaffold::today()),
+        shipped_at,
         run_id: Some(run.id().as_str().to_string()),
         score: None,
         gate_runs: n(r.gate_runs),
@@ -1720,13 +1720,27 @@ fn push(
     }
 }
 
-/// A section that cannot be computed or written is said and skipped; a failed commit still stops the push.
+/// A row or section that cannot be computed or written is said and skipped; a failed commit still stops the push.
 /// The retro is committed even when the write changed nothing: a driver killed before its commit left it on disk.
 fn refresh_numbers(run: &Run, board: &Status, out: &mut dyn Write) -> Result<()> {
     let repo = &run.state().repo;
     let retro = repo.join(&board.dir).join("retro.md");
     if !retro.exists() {
         return Ok(());
+    }
+    let repo_key = repo.to_string_lossy();
+    let row_written = run
+        .db()
+        .retro(&repo_key, board.number)
+        .and_then(|existing| {
+            let shipped_at = existing
+                .and_then(|row| row.shipped_at)
+                .or_else(|| Some(crate::docs::scaffold::today()));
+            let report = report::compute(run.db(), run.id().as_str(), None)?;
+            retro_row(run, board, &report, shipped_at)
+        });
+    if let Err(e) = row_written {
+        say(out, &format!("push: no retro row written — {e}"))?;
     }
     let written = retro::numbers(run.db(), run.id().as_str(), repo)
         .and_then(|section| retro::write(&retro, &section));
@@ -3511,5 +3525,67 @@ mod tests {
         fs::write(feat.join("retro.md"), "# Retro\n").unwrap();
         assert!(unfinished(&no_status, tmp.path(), &board).is_some());
         assert!(unfinished(&done, tmp.path(), &board).is_none());
+    }
+
+    #[test]
+    fn a_push_after_a_ci_round_rewrites_the_retro_row() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        let mut run = Run::create(&tmp.path().join("data"), &repo, "001", None, 0).unwrap();
+        let board = Status {
+            number: 1,
+            slug: "x".into(),
+            dir: "docs/features/001-x".into(),
+            ..Default::default()
+        };
+        let repo_key = run.state().repo.to_string_lossy().into_owned();
+        run.db()
+            .upsert_retro(&RetroRow {
+                repo: repo_key.clone(),
+                feature: 1,
+                slug: "x".into(),
+                shipped_at: Some("2026-01-02".into()),
+                run_id: Some(run.id().as_str().into()),
+                score: None,
+                gate_runs: Some(0),
+                gate_red: Some(0),
+                gate_minutes: Some(0.0),
+                ci_cycles: Some(0),
+                slices: Some(0),
+                checkpoints: Some(0),
+                build_minutes: Some(0.0),
+                polish_minutes: Some(0.0),
+                out_tokens: Some(0),
+                cache_read_tokens: Some(0),
+                start_context: Some(0),
+                peak_context: Some(0),
+                written_at: String::new(),
+            })
+            .unwrap();
+        run.db().set_retro_score(&repo_key, 1, "x", 4).unwrap();
+        run.emit(EventKind::CiFixCommitted {
+            round: 1,
+            sha: "abc".into(),
+            files: vec![],
+        })
+        .unwrap();
+        let feat = repo.join(&board.dir);
+        fs::create_dir_all(&feat).unwrap();
+        fs::write(
+            feat.join("retro.md"),
+            format!("{}\n{}\n", retro::OPEN, retro::OPEN),
+        )
+        .unwrap();
+
+        let mut out = Vec::new();
+        refresh_numbers(&run, &board, &mut out).unwrap();
+
+        let row = run.db().retro(&repo_key, 1).unwrap().unwrap();
+        assert_eq!(row.ci_cycles, Some(1));
+        assert_eq!(row.shipped_at.as_deref(), Some("2026-01-02"));
+        assert_eq!(row.score, Some(4));
+        let log = String::from_utf8(out).unwrap();
+        assert!(log.contains("push: no ## Numbers written — "), "{log}");
     }
 }

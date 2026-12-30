@@ -1,5 +1,5 @@
 //! The `## Numbers` section of a feature's `retro.md`, between markers the driver owns.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -115,6 +115,53 @@ fn role_rows(db: &Db, run_id: &str) -> Result<BTreeMap<String, RoleRow>> {
     Ok(rows)
 }
 
+fn inner_loop(db: &Db, run_id: &str) -> Result<String> {
+    let gates = db.gates(run_id)?;
+    let worker_gates: Vec<_> = gates.iter().filter(|g| g.source == "worker").collect();
+    if worker_gates.is_empty() {
+        return Ok("Inner loop: 0 runs".to_string());
+    }
+    let workers = db.workers(run_id)?;
+    let roles: HashMap<i64, &str> = workers.iter().map(|w| (w.id, w.role.as_str())).collect();
+    let mut by_role: BTreeMap<&str, u64> = BTreeMap::new();
+    let mut red = 0u64;
+    let mut minutes = 0.0f64;
+    let mut any_minutes = false;
+    for g in &worker_gates {
+        if g.red {
+            red += 1;
+        }
+        if g.minutes != 0.0 {
+            any_minutes = true;
+        }
+        minutes += g.minutes;
+        let role = g
+            .worker_id
+            .and_then(|id| roles.get(&id).copied())
+            .unwrap_or("unknown");
+        *by_role.entry(role).or_insert(0) += 1;
+    }
+    let mut parts: Vec<String> = ROLE_ORDER
+        .iter()
+        .filter_map(|r| by_role.get(*r).map(|n| format!("{r} {n}")))
+        .collect();
+    for (r, n) in &by_role {
+        if !ROLE_ORDER.contains(r) {
+            parts.push(format!("{r} {n}"));
+        }
+    }
+    let mins = if any_minutes {
+        format!("{minutes:.1}")
+    } else {
+        "—".to_string()
+    };
+    Ok(format!(
+        "Inner loop: {} runs, {red} red, {mins} min ({})",
+        worker_gates.len(),
+        parts.join(", ")
+    ))
+}
+
 fn slices_of(db: &Db, run_id: &str) -> Result<u64> {
     Ok(db
         .events(run_id)?
@@ -188,6 +235,8 @@ pub fn numbers(db: &Db, run_id: &str, root: &Path) -> Result<String> {
         r.hypothesis.as_deref().unwrap_or("none")
     ));
     s.push_str(&r.quality_line());
+    s.push_str("\n\n");
+    s.push_str(&inner_loop(db, run_id)?);
     s.push_str("\n\n");
 
     let pack = match r.pack_by_role.get("build") {
@@ -511,6 +560,110 @@ mod tests {
                 "005-20261014-0005",
                 "004-20261013-0004"
             ]
+        );
+    }
+
+    #[test]
+    fn the_retro_numbers_print_the_inner_loop() {
+        use crate::db::GateInsert;
+        use crate::run::Run;
+
+        let new_run = |tag: &str| {
+            let tmp = tempfile::tempdir().unwrap();
+            let repo = tmp.path().join("repo");
+            fs::create_dir_all(&repo).unwrap();
+            let run = Run::create(&tmp.path().join("data"), &repo, tag, None, 0).unwrap();
+            (tmp, repo, run)
+        };
+        let add_worker = |run: &Run, role: &str| {
+            run.db()
+                .insert_worker(run.id().as_str(), role, None, None, "", "", "", "t")
+                .unwrap()
+        };
+        let add_gate =
+            |run: &Run, source: &str, worker_id: Option<i64>, red: bool, minutes: f64| {
+                run.db()
+                    .insert_gate(&GateInsert {
+                        run_id: run.id().as_str(),
+                        source,
+                        kind: if source == "worker" {
+                            "slice"
+                        } else {
+                            "checkpoint"
+                        },
+                        cmd: "cargo test",
+                        red,
+                        minutes,
+                        at: "t",
+                        worker_id,
+                        cached: false,
+                        checkpoint: None,
+                        attempt: None,
+                        failure_class: None,
+                        failure_sig: None,
+                    })
+                    .unwrap();
+            };
+        let inner_line = |text: &str| -> String {
+            text.lines()
+                .find(|l| l.starts_with("Inner loop: "))
+                .expect("Inner loop line")
+                .to_string()
+        };
+
+        let (_t1, repo1, run1) = new_run("001");
+        let w1 = add_worker(&run1, "build");
+        add_gate(&run1, "worker", Some(w1), false, 0.5);
+        add_gate(&run1, "worker", Some(w1), true, 1.0);
+        add_gate(&run1, "worker", Some(w1), false, 0.75);
+        add_gate(&run1, "worker", Some(w1), false, 0.75);
+        let text1 = numbers(run1.db(), run1.id().as_str(), &repo1).unwrap();
+        let line1 = inner_line(&text1);
+        println!("{line1}");
+        assert_eq!(line1, "Inner loop: 4 runs, 1 red, 3.0 min (build 4)");
+        let after_quality = text1.split_once("\nquality: ").unwrap().1;
+        let (_, rest) = after_quality.split_once('\n').unwrap();
+        assert!(
+            rest.starts_with("\nInner loop: 4 runs, 1 red, 3.0 min (build 4)\n\nPack (build): "),
+            "{text1}"
+        );
+
+        let (_t2, repo2, run2) = new_run("002");
+        let fix_w = add_worker(&run2, "fix");
+        let build_w = add_worker(&run2, "build");
+        add_gate(&run2, "worker", Some(fix_w), false, 0.4);
+        add_gate(&run2, "worker", Some(build_w), false, 0.2);
+        add_gate(&run2, "worker", Some(build_w), false, 0.2);
+        add_gate(&run2, "worker", Some(build_w), false, 0.2);
+        let text2 = numbers(run2.db(), run2.id().as_str(), &repo2).unwrap();
+        let line2 = inner_line(&text2);
+        println!("{line2}");
+        assert_eq!(line2, "Inner loop: 4 runs, 0 red, 1.0 min (build 3, fix 1)");
+
+        let (_t3, repo3, run3) = new_run("003");
+        let w3 = add_worker(&run3, "build");
+        add_gate(&run3, "worker", Some(w3), false, 0.0);
+        add_gate(&run3, "worker", Some(w3), false, 0.0);
+        let text3 = numbers(run3.db(), run3.id().as_str(), &repo3).unwrap();
+        let line3 = inner_line(&text3);
+        println!("{line3}");
+        assert_eq!(line3, "Inner loop: 2 runs, 0 red, — min (build 2)");
+
+        let (_t4, repo4, run4) = new_run("004");
+        add_gate(&run4, "driver", None, true, 1.5);
+        let text4 = numbers(run4.db(), run4.id().as_str(), &repo4).unwrap();
+        let line4 = inner_line(&text4);
+        println!("{line4}");
+        assert_eq!(line4, "Inner loop: 0 runs");
+
+        let (_t5, repo5, run5) = new_run("005");
+        let w5 = add_worker(&run5, "build");
+        add_gate(&run5, "worker", Some(w5), false, 0.02);
+        add_gate(&run5, "worker", Some(w5), false, 0.02);
+        let text5 = numbers(run5.db(), run5.id().as_str(), &repo5).unwrap();
+        assert_eq!(
+            inner_line(&text5),
+            "Inner loop: 2 runs, 0 red, 0.0 min (build 2)"
         );
     }
 }
