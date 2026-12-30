@@ -184,7 +184,21 @@ None of `rate limit`, `usage limit`, `too many requests` or a bare `429` is in t
 
 ## 11. Slices
 
-_(Not sliced yet. Run `/slice`, or write "No slices — build straight from this document" if it is small.)_
+Three slices, sliced 2026-12-30 from `/deliver`. `factory docs status 047` is the board.
+
+- **01 — Whole-session counts** (FR-1). The Claude `result` arm sums every segment's `usage` (`src/stream.rs`), and one wall-clock helper (`ended_at - started_at`, falling back to `duration_ms`) feeds the report's `build_minutes`/`polish_minutes` (`src/cli/report.rs`) and the retro's role-table `minutes` (`src/retro.rs`).
+- **02 — Exit reds and the agy quota** (FR-2, FR-4). `is_red` reads `Command exited with code N` and an `exit=`/`EXIT=`/`rc=` token. Agy tool steps carry `duration_seconds` into the gate row's minutes. `detect_rate_limit` names the quota, reads `Resets in`, and gives the status `quota reached`, so the run pauses through `settle_limited`. Files: `src/stream.rs`, `src/metrics.rs`, a test in `src/quota.rs`, and the new fixture `tests/fixture/recordings/agy-quota-reached-038.jsonl`. The fixture's 4 lines are written into the slice so the builder needs no access to the owner's run dirs. They are verbatim except `init.cwd`, which is rewritten from the owner's lane path to `/work/lane-1`.
+- **03 — Retro numbers and the row refresh** (FR-3, FR-5). `retro::numbers` writes the `Inner loop:` line (`src/retro.rs`), and `refresh_numbers` rewrites the `retros` row on every push, keeping the stored `shipped_at` (`src/closeout.rs`).
+
+**Order.** 01 is the spine, built first and alone. It edits `src/stream.rs`, which 02 also edits, and `src/retro.rs`, which 03 also edits. So both depend on it, and each diff stays about its own FRs. 02 and 03 share no file, so they branch off 01 and can build in parallel lanes. FR-3's line reads agy runs correctly only once 02 is in, but its tests build their own `gates` rows, so 03 does not wait on 02. No FR here touches `src/pack.rs` (§3).
+
+**Checkpoints.** `checkpoint_every = 2`: one checkpoint lands after the second slice done (01 plus whichever of 02 and 03 finishes first), and one at the end. Each drives the covered slices' §10 rows, all of them `run` rows proven by named tests, with the full gate.
+
+**Workflow.** One branch (`feat/honest-telemetry`), one PR, one commit per slice, Prove at the checkpoints. No skill is edited, so there is no version bump and no cockpit pin.
+
+**Tests.** Recon found no pre-existing test under a test path that an FR changes. The new tests go in `src/` `#[cfg(test)]` modules, and the one existing helper that must change (`use_` in `src/metrics.rs`, for the new `ToolUse` field) is outside testguard's test paths. So `authorized_tests` stays empty.
+
+**Human QA.** [`qa-guide.md`](qa-guide.md) holds the one Human row (FR-1: `cargo run -- report 138-20261212-ed30` on the owner's store reads `polish_minutes: 17.50`), about 3 minutes at review.
 
 ## 12. Non-goals
 
