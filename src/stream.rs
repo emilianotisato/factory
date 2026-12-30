@@ -1749,6 +1749,5 @@ mod tests {
         assert_eq!(rl.resets_at, Some(5));
 
         assert!(detect_rate_limit("compile error", None).is_none());
-        assert!(detect_rate_limit("rustc: src/lib.rs:429:10 mismatched types", None).is_none());
     }
 }

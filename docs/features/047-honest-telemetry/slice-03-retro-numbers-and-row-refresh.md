@@ -4,6 +4,8 @@
 **Created**: 2026-12-30
 
 **Progress**: Built `inner_loop` in `src/retro.rs` (written after the quality line in `retro::numbers`) with `the_retro_numbers_print_the_inner_loop`, and updated `retro_row` + `refresh_numbers` in `src/closeout.rs` to rewrite the `retros` row before `## Numbers` while preserving stored `shipped_at` and `score`, with `a_push_after_a_ci_round_rewrites_the_retro_row`. · red if: `the_retro_numbers_print_the_inner_loop` — red, reverted; red if: `a_push_after_a_ci_round_rewrites_the_retro_row` — red, reverted. · inner loop: 1 run, 0 red, 3.5 min — caught: nothing. · deviations: none.
+- Checkpoint 1 · FR-3: `cp-1/FR-3/the_retro_numbers_print_the_inner_loop.txt` (ok; prints the four `Inner loop:` lines of prd §6)
+- Checkpoint 1 · FR-5: `cp-1/FR-5/a_push_after_a_ci_round_rewrites_the_retro_row.txt` (ok; `ci_cycles 1`, seeded `shipped_at`, `score` unchanged)
 
 **Slice**: Today the store has one `gates` row per worker inner-loop run, but nothing prints them. The retro's `## Numbers` shows only `worker_gate_red` on the quality line. And the store's `retros` row is written once at ship, so CI fix rounds after ship never reach its `ci_cycles` or token columns. After this slice `retro::numbers` writes one `Inner loop: N runs, R red, M min (role n, …)` line after the quality line, from the run's worker `gates` rows. And every push's `refresh_numbers` first rewrites the `retros` row from a fresh `report::compute`, keeping the stored `shipped_at` and `score`. The exit-text reds and agy minutes those rows hold are slice 02.
 
