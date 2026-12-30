@@ -382,4 +382,39 @@ mod tests {
         assert_eq!(weigh(0, 0, 10, 0), 1.0);
         assert_eq!(weigh(0, 0, 0, 1), 5.0);
     }
+
+    #[test]
+    fn an_agy_quota_reached_pauses_naming_its_cause_until_the_reset() {
+        let t0 = clock::unix_now();
+        let (_, summary) = crate::stream::parse_for(
+            crate::provider::Provider::Agy,
+            include_str!("../tests/fixture/recordings/agy-quota-reached-038.jsonl"),
+        );
+        let t1 = clock::unix_now();
+        let limit = Limit::from(&summary).expect("quota limit");
+        assert_eq!(limit.literal, "quota reached");
+        let u = limit.until.expect("until");
+        assert!(
+            (t0 + 292_302..=t1 + 292_302).contains(&u),
+            "until={u} outside [{}, {}]",
+            t0 + 292_302,
+            t1 + 292_302
+        );
+
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let mut run = Run::create(&tmp.path().join("data"), &repo, "001", None, 1).unwrap();
+        let mut out: Vec<u8> = Vec::new();
+        let until = pause(&mut run, &limit, &mut out).unwrap();
+        assert_eq!(until, u);
+        let text = String::from_utf8(out).unwrap();
+        let line = text.trim_end();
+        println!("{line}");
+        let msg = line.split_once(' ').map_or(line, |(_, rest)| rest);
+        assert!(
+            msg.starts_with("paused: quota reached — spawning resumes at "),
+            "unexpected pause line: {line:?}"
+        );
+    }
 }

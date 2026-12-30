@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::clock;
 use crate::provider::Provider;
 
 #[derive(Debug, Clone, Deserialize)]
@@ -198,6 +199,7 @@ pub struct ToolUse {
     /// What the gate verdict (`metrics::is_red`) reads; `result_chars` counts the whole.
     pub result_head: Option<String>,
     pub in_subagent: bool,
+    pub duration_ms: Option<u64>,
 }
 
 pub const RESULT_HEAD: usize = 4096;
@@ -361,6 +363,7 @@ impl Collector {
                         result_error: false,
                         result_head: None,
                         in_subagent,
+                        duration_ms: None,
                     });
                 }
             }
@@ -512,7 +515,7 @@ pub fn parse_for(provider: Provider, text: &str) -> (Vec<StreamEvent>, Summary) 
     (events, s)
 }
 
-/// A 429, a rate limit or a usage limit in an error is a rejection `quota::Limit::from` pauses on.
+/// A 429, a rate limit, a usage limit or a quota error is a rejection `quota::Limit::from` pauses on.
 pub fn detect_rate_limit(msg: &str, resets_at: Option<u64>) -> Option<RateLimit> {
     let m = msg.to_ascii_lowercase();
     let named = [
@@ -523,6 +526,9 @@ pub fn detect_rate_limit(msg: &str, resets_at: Option<u64>) -> Option<RateLimit>
         "usage limit",
         "usage_limit",
         "too many requests",
+        "quota reached",
+        "quota exceeded",
+        "resource_exhausted",
     ]
     .iter()
     .any(|p| m.contains(p));
@@ -532,11 +538,36 @@ pub fn detect_rate_limit(msg: &str, resets_at: Option<u64>) -> Option<RateLimit>
         !(i > 0 && (b[i - 1].is_ascii_digit() || b[i - 1] == b':'))
             && !b.get(i + 3).is_some_and(u8::is_ascii_digit)
     });
-    (named || status).then(|| RateLimit {
-        status: Some("rejected".into()),
-        resets_at,
-        utilization_pct: None,
+    (named || status).then(|| {
+        let status = if m.contains("quota reached") || m.contains("quota exceeded") {
+            "quota reached"
+        } else {
+            "rejected"
+        };
+        RateLimit {
+            status: Some(status.into()),
+            resets_at: resets_at.or_else(|| resets_in_secs(msg).map(|s| clock::unix_now() + s)),
+            utilization_pct: None,
+        }
     })
+}
+
+fn resets_in_secs(msg: &str) -> Option<u64> {
+    let lower = msg.to_ascii_lowercase();
+    let needle = "resets in ";
+    let mut rest = &lower[lower.find(needle)? + needle.len()..];
+    let mut total: u64 = 0;
+    let mut matched = false;
+    for (unit, mult) in [(b'h', 3600u64), (b'm', 60u64), (b's', 1u64)] {
+        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+        if digits > 0 && rest.as_bytes().get(digits) == Some(&unit) {
+            let n: u64 = rest[..digits].parse().ok()?;
+            total = total.checked_add(n.checked_mul(mult)?)?;
+            rest = &rest[digits + 1..];
+            matched = true;
+        }
+    }
+    matched.then_some(total)
 }
 
 /// A 429 in a status field anywhere in an error event; other numbers, such as a duration, never count.
@@ -735,6 +766,7 @@ impl Norm {
             result_error: false,
             result_head: None,
             in_subagent: false,
+            duration_ms: None,
         });
         id
     }
@@ -1045,6 +1077,13 @@ impl Norm {
                                 .or(err_obj)
                                 .unwrap_or(&Value::Null);
                             self.tool_result(&id, out, failed);
+                            if let Some(secs) = su["duration_seconds"].as_f64()
+                                && secs >= 0.0
+                                && let Some(&i) = self.pending.get(&id)
+                            {
+                                self.s.tool_uses[i].duration_ms =
+                                    Some((secs * 1000.0).round() as u64);
+                            }
                         }
                     }
                     _ => {}
@@ -1668,5 +1707,48 @@ mod tests {
         let with_trailing_empty = [single, no_usage].join("\n");
         let (_, s) = parse(&with_trailing_empty);
         assert_eq!(s.usage.as_ref().and_then(|u| u.output_tokens), Some(1_674));
+    }
+
+    #[test]
+    fn a_resets_in_duration_is_read_as_seconds() {
+        assert_eq!(
+            resets_in_secs(
+                "Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 81h20m23s. (response may be truncated)"
+            ),
+            Some(292_823)
+        );
+        assert_eq!(resets_in_secs("Resets in 81h11m42s."), Some(292_302));
+        assert_eq!(resets_in_secs("resets in 20m"), Some(1_200));
+        assert_eq!(resets_in_secs("Resets in 45s"), Some(45));
+        assert_eq!(resets_in_secs("Resets in soon"), None);
+        assert_eq!(resets_in_secs("Quota reached"), None);
+    }
+
+    #[test]
+    fn a_quota_message_is_a_limit_named_quota_reached() {
+        let msg = "Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 81h20m23s. (response may be truncated)";
+        let t0 = clock::unix_now();
+        let rl = detect_rate_limit(msg, None).expect("quota limit");
+        let t1 = clock::unix_now();
+        assert_eq!(rl.status.as_deref(), Some("quota reached"));
+        let at = rl.resets_at.expect("resets_at");
+        assert!(
+            (t0 + 292_823..=t1 + 292_823).contains(&at),
+            "at={at} outside [{}, {}]",
+            t0 + 292_823,
+            t1 + 292_823
+        );
+
+        let rl = detect_rate_limit("Quota exceeded for model", None).expect("quota exceeded");
+        assert_eq!(rl.status.as_deref(), Some("quota reached"));
+
+        let rl = detect_rate_limit("RESOURCE_EXHAUSTED (429)", None).expect("resource exhausted");
+        assert_eq!(rl.status.as_deref(), Some("rejected"));
+
+        let rl = detect_rate_limit(msg, Some(5)).expect("explicit reset wins");
+        assert_eq!(rl.resets_at, Some(5));
+
+        assert!(detect_rate_limit("compile error", None).is_none());
+        assert!(detect_rate_limit("rustc: src/lib.rs:429:10 mismatched types", None).is_none());
     }
 }
