@@ -7,8 +7,8 @@ type: enhancement
 created: 2026-12-30
 author: Emiliano Tisato
 summary: |
-  Draft, not agreed. Makes a big diff's review cost what it yields: a capped, grouped fallback, coarser test passes and no lockfile pass, a plan row that flags a same-vendor second opinion, a security brief that names every changed file, one triage per repeated claim, and no dead "collect still running" clause in polish §1.
-  OPEN-1 (fallback cap), OPEN-2 (test pass size) and OPEN-3 (how vendors are told apart) hold FR-1 to FR-3. OPEN-4 to OPEN-8 are extras recommended out.
+  Agreed pending the final read; every OPEN is settled. Makes a big diff's review cost what it yields: at most 8 fallback agents grouped by layer, test passes at 3 × `pass_lines` and no lockfile pass, a same-vendor row rendered for the reader that runs the local review, a security brief that lists the reviewed range's files on their own lines, one triage per repeated claim, and no dead "collect still running" clauses in polish §1.
+  OPEN-4 to OPEN-8 were left out (§12).
 from_idea: "2026-11-20-polish-scale-the-second-opinion-fallback-instead-o"
 closes: [37, 46, 48, 50]
 authorized_tests: ["tests/skills_bundle.rs::polish_waits_for_ux_in_one_foreground_batch", "mods/cockpit/tests/cockpit.test.tsx"]
@@ -28,9 +28,13 @@ authorized_tests: ["tests/skills_bundle.rs::polish_waits_for_ux_in_one_foregroun
 
 **Minimal shape.** A 15,000-line diff splits into 30 passes: 9 code, 6 frontend, 10 tests, 4 docs, 1 lockfile. The fallback becomes "8 agents over code and frontend, 1 over user-facing docs; tests and lockfile left to the local review".
 
+*(Corrected 2026-12-30, adversarial pass and owner.)* That shape is 9 agents, and it skips tests. Under the settled FR-1 the same diff gets **8 agents in total**: 1 over the user-facing docs and 7 over backend, frontend and tests in layer order, about 1,800 lines each (12,500 lines / 7). The lockfile never reaches the plan (FR-2). Tests are a layer like the others, and there is no test-only skip.
+
 ## From idea 2026-12-29-flag-a-same-vendor-second-opinion-in-the-collect-p
 
 **Seen in 5 retros (PRD-038 to PRD-042).** `[review]` resolved to `claude:opus` while the builders and the local review ran on Claude. `/polish` §1–§2 weigh "independent agreement" up because the second opinion is cross-vendor (`skills/_shared/models.md:26`). Every polish worker had to notice by hand that the premise was false. Some still counted 4-of-5 agreement as signal.
+
+*(Corrected 2026-12-30, adversarial pass.)* Five runs were same-vendor, but only four retros flag it: PRD-038 (`:36`), PRD-040 (`:27`, `:41`), PRD-041 (`:26`, `:39`) and PRD-042 (`:38`). PRD-039 also ran its second opinion on `claude:opus` (`docs/archive/039-honest-polish-gate/retro.md:17`), and its retro counts an "agreed independently" defect without noticing. So not every worker noticed.
 
 **Want.** `factory review collect` compares the second-opinion provider with the worker provider. When they share a vendor, the plan's `second opinion:` line says `same vendor as the builder`. Polish §2 then says that agreement on such a pass is not weighted up.
 
@@ -48,7 +52,7 @@ Big branches make polish's review cost far more than it returns, and the skill m
 
 **Bugs hit:**
 
-- **The second opinion claimed to be cross-vendor when it was not, in 5 runs in a row.** `[review]` resolved to `claude:opus` while polish and its local review ran on Claude. The retros of PRD-038 (`:36`), PRD-040 (`:27`, `:41`), PRD-041 (`:26`, `:39`) and PRD-042 (`:38`) each found this by hand. PRD-042's worker counted four of five claims as "agreed independently" with a same-model local review. Nothing in the collect file says so. → FR-3.
+- **The second opinion claimed to be cross-vendor when it was not, in 5 runs in a row** (PRD-038 to PRD-042). `[review]` resolved to `claude:opus` while polish and its local review ran on Claude. Four retros found this by hand: PRD-038 (`:36`), PRD-040 (`:27`, `:41`), PRD-041 (`:26`, `:39`) and PRD-042 (`:38`). PRD-039's did not, and counted an "agreed independently" defect (`docs/archive/039-honest-polish-gate/retro.md:17`). PRD-042's worker counted four of five claims as "agreed independently" with a same-model local review. Nothing in the collect file says so. → FR-3.
 - **The security subagent missed most of a big diff.** #46 (2026-12-04, upstream): on a ~100-file branch it read about 28 files and missed handler-level defects in the rest. → FR-4.
 - **Review subagents failed to launch on an ambiguous brief.** #48 (2026-12-04, upstream): a base-branch label with trailing text on the same line read as the branch name, on a detached HEAD. → FR-4.
 - **A clause in polish §1 can never fire.** The PRD-042 polish found it (`docs/archive/042-polish-ux-pass-rules/retro.md:23`) and had to reason around it. → FR-6.
@@ -63,10 +67,11 @@ Big branches make polish's review cost far more than it returns, and the skill m
 
 ## 2. Blast radius
 
-- **Every polish worker and attended `/polish`.** FR-1, FR-4, FR-5 and FR-6 change `skills/polish/SKILL.md` §1, §2 and Report. A skill edit takes a version bump and a relock, which moves the cockpit pins (`CLAUDE.md:3`). So `mods/cockpit/tests/cockpit.test.tsx` is in `authorized_tests`.
-- **The collect file's shape.** FR-2 adds a `lockfile` reason to the `skipped:` block and changes how passes are grouped. FR-3 adds one plan row. Three readers depend on that shape: `pack::collected` (`src/pack.rs:204-241`, which copies `## Plan` verbatim), `collect::reusable` (`src/collect.rs:279-284`, which matches `\nsecond opinion: fallback owed`) and `collect::passes_and_log` (`src/collect.rs:292-305`). FR-3 adds a separate row and leaves the `second opinion:` states alone, so all three keep working. An old `collect.md` in a run dir has no new row and is still reused at its HEAD.
-- **Upstream repos that set `[review] pass_lines`.** FR-2 scales the test-file cap from it (OPEN-2). Code passes keep the value as set.
-- **No external contract.** No API, URL or config key changes unless OPEN-2 picks a new knob.
+- **Every polish worker and attended `/polish`.** Every FR edits `skills/polish/SKILL.md`: FR-1 the fallback (`:80`) and the Report (`:230`), FR-2 the last resort's description (`:78`), FR-3 §2 (`:101`) and the Report, FR-4 the security paragraph (`:65`), FR-5 §2, FR-6 `:48` and `:57`. *(Corrected 2026-12-30, adversarial pass: an earlier draft listed FR-1, FR-4, FR-5 and FR-6 only.)* A skill edit takes a version bump and a relock, which moves the cockpit pins (`CLAUDE.md:3`). So `mods/cockpit/tests/cockpit.test.tsx` is in `authorized_tests`.
+- **The collect file's shape.** FR-2 adds a `lockfile` reason to the `skipped:` block and puts test files in passes of their own. Three readers depend on the shape: `pack::collected` (`src/pack.rs:204-241`, which copies `## Plan` verbatim), `collect::reusable` (`src/collect.rs:278-284`, which matches `\nsecond opinion: fallback owed`) and `collect::passes_and_log` (`src/collect.rs:292-305`). FR-2 changes none of the lines they match. FR-3 writes nothing into the driver's `collect.md`: it renders its row into `# Collected` each time the pack is built, so a reused file needs no new field.
+- **`factory review second` too.** It calls the same `review::skip` and `review::plan` (`src/cli/review.rs:172-183`), so FR-2 changes its passes as well: lockfiles skipped, test files grouped apart at the test cap. *(Corrected 2026-12-30, adversarial pass: an earlier draft named only `skip` for this command.)*
+- **Upstream repos that set `[review] pass_lines`.** Test passes scale from it (3 ×). Code passes keep the value as set.
+- **One new worker environment variable.** FR-3 has `Worker::spawn` set `FACTORY_RUNNING_AS=<provider>:<model>` for every worker. No API, URL or config key changes.
 
 ## 3. FR-1 — A capped, grouped fallback that names what had no second reader
 
@@ -74,79 +79,156 @@ Big branches make polish's review cost far more than it returns, and the skill m
 
 *(Corrected 2026-12-30.)* The idea asks for the choice "in the plan line". The plan is written by `factory review collect` (`src/collect.rs:454-472`) before any fallback exists, and the worker never edits `collect.md`. So the choice goes in the report and in the PR body's Reviewers line instead.
 
-**Decision (2026-12-30, proposed).** The fallback paragraph at `:80` becomes:
+**Decision (2026-12-30, OPEN-1).** The fallback paragraph at `:80` becomes:
 
-- **At most N agents** (OPEN-1, recommended 8). The worker groups the plan's files by layer (backend, frontend, data and migrations, config, docs) into groups of up to `N` × the pass size, splitting a layer that is too big. The brief template at `:82-89` stays as it is, one per group.
-- **No agent for:**
-  - a test-only group the local review read;
-  - docs no user reads (internal notes, a changelog).
-  Lockfiles never reach the plan after FR-2.
-- **One agent for user-facing prose** when the diff has any: a guide, a README section, help text, an email template. One run found a guide that promised behaviour the code did not have.
-- **The report says what had no second reader.** The Report bullet at `:230` and the PR body's Reviewers line (`assets/pr-body.md:36`) gain `fallback: {n} agents · no second reader: {files or groups}`.
+- **At most 8 fallback agents in total**, the user-facing-prose agent included.
+- **One agent for user-facing prose** when the plan lists any: a guide, a README section, help text, an email template. One run found a guide that promised behaviour the code did not have.
+- **The other agents split the rest by layer.** The worker sorts the plan's other files by layer: backend, frontend, data and migrations, config, tests. With `C` their changed lines and `p` = 1 when the prose agent runs (else 0), it starts `k = min(8 − p, ⌈C / pass_lines⌉)` agents. It cuts the sorted list, in order and never inside a file, into `k` groups of about `⌈C / k⌉` changed lines each, the last group taking the rest. `pass_lines` is 600 unless `[review] pass_lines` sets it.
+- **No agent for docs no user reads** (internal notes, a changelog). Lockfiles never reach the plan after FR-2.
+- The brief template at `:82-89` stays as it is, one per group.
+- **The report says what had no second reader.** The Report bullet at `:230` and the PR body's Reviewers line (`assets/pr-body.md:36`) gain `fallback {n} agents · no second reader: {files or groups}`.
 
-**Accepted cost.** A grouped agent reads up to about 2,500 lines and skims more than a 600-line one. Six upstream features ran this way and the grouped agents still found most medium defects (idea 2026-11-20). Test-only groups get only the local review. The other option, keeping one agent per pass, lost because workers already broke that rule every time it mattered.
+*(Corrected 2026-12-30, adversarial pass.)* An earlier draft had three rules that could not hold together:
+- groups of up to 8 × the pass size (4,800 lines) against an Accepted cost of "about 2,500";
+- "at most 8 agents" against "8 + 1" in the Minimal shape and OPEN-1;
+- a skip for "a test-only group the local review read", when the fallback agents start in the same batch as the local review (`SKILL.md:57`), so its findings are not back yet. The layer list also had no test layer.
 
-**Acceptance.** Polish §1 states the cap, the layer grouping, the two no-agent cases and the user-prose agent, each exactly once. "one per pass of about 600 changed lines" is gone. The Report and `assets/pr-body.md` each name `no second reader` exactly once.
+The group size is now derived from the diff, the prose agent counts toward the 8, and tests are a layer.
+
+**Accepted cost.** With 8 agents at most, a group grows with the diff. Up to `8 × pass_lines` (4,800 lines) every agent reads at most a pass. Beyond that:
+- a 20,000-line diff gives 2,500–2,900 lines per agent;
+- #50's 23,000 to 60,000 lines give up to 7,500–8,600.
+
+The upstream grouped agents read 1,100–2,600 lines and still found most medium defects (idea 2026-11-20). Nothing has measured an agent at 8,000 lines, and it will skim more. Tests now always get a fallback reader, which costs a share of the 8 that code used to get in the hand-grouped runs. Two other caps lost:
+- 6 agents: over 3,000 lines per agent on a 20k diff;
+- 12 agents: twice the spawns.
+
+Keeping one agent per pass lost because workers broke that rule every time it mattered.
+
+**Acceptance.** Polish §1 contains each of these exactly once:
+- "at most 8 fallback agents in total";
+- "the user-facing-prose agent included";
+- the layer list "backend, frontend, data and migrations, config, tests";
+- "`⌈C / k⌉`";
+- the one no-agent case "docs no user reads".
+
+"one per pass of about 600 changed lines" and "a test-only group" are absent. The Report and `assets/pr-body.md` each name `no second reader` exactly once.
 
 ## 4. FR-2 — Coarser test passes and no lockfile pass in the collect
 
-**Today.** `review::skip` (`src/review.rs:298-336`) drops three kinds of file: tool-written state files, files `.gitattributes` marks vendored or generated, and feature docs when code changed too. Nothing drops a lockfile, and this repo has no `.gitattributes`, so `Cargo.lock` gets a reviewer pass. `review::plan` (`src/review.rs:92-121`) groups every kept file, in numstat order, at one cap (`[review] pass_lines`, default 600, `src/config.rs:261`). Test files are mixed into code passes and get the same 600-line budget. `testguard::is_test_path` (`src/testguard.rs:101-123`) already says which paths are tests.
+**Today.** `review::skip` (`src/review.rs:298-336`) drops three kinds of file: tool-written state files, files `.gitattributes` marks vendored or generated, and feature docs when code changed too. Nothing drops a lockfile, and this repo has no `.gitattributes`, so `Cargo.lock` gets a reviewer pass. `review::plan` (`src/review.rs:92-118`) groups every kept file, in numstat order, at one cap (`[review] pass_lines`, default 600, `src/config.rs:261`). Test files are mixed into code passes and get the same 600-line budget. `testguard::is_test_path` (`src/testguard.rs:101-123`) already says which paths are tests. `factory review second --diff` runs the same two functions (`src/cli/review.rs:172-183`), and `SKILL.md:78` describes it as "splits the diff into passes of about 600 changed lines".
 
 *(Corrected 2026-12-30.)* #59 says 20 passes took "about 5.5 hours of wall clock". Passes have run all at once since PRD-007 (`src/review.rs:1391`, 2026-10-14), and each one is killed at `timeout_secs` (default 1800 s, `src/config.rs:260`). So one collect lasts as long as its slowest pass, about 30 minutes at most. The 5.5 hours must be the passes' times added up, or several collects. The real cost is reviewer quota and the weak claims, not the wait. The pain stands, and the figure is reread.
 
-**Decision (2026-12-30, proposed).**
+**Decision (2026-12-30, OPEN-2).**
 
-- **Lockfiles are skipped.** `skip` gains a `lockfile` reason for `Cargo.lock`, `package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`, `bun.lock`, `bun.lockb`, `composer.lock`, `Gemfile.lock`, `poetry.lock`, `uv.lock` and `go.sum`, matched by file name in any directory. They are listed in the plan's `skipped:` block like the other reasons. `factory review second` uses the same `skip` (`tests/review.rs:789`), so it skips lockfiles too.
-- **Test files are grouped on their own at a coarser cap.** `plan` groups the non-test files at `pass_lines` as today. It then groups the test files after them, at the test cap (OPEN-2, recommended 3 × `pass_lines`). A test file over twice that cap still splits at hunks, as an oversized file does today.
+- **Lockfiles are skipped.** `skip` gains a `lockfile` reason for `Cargo.lock`, `package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`, `bun.lock`, `bun.lockb`, `composer.lock`, `Gemfile.lock`, `poetry.lock`, `uv.lock` and `go.sum`, matched by file name in any directory. They are listed in the plan's `skipped:` block like the other reasons.
+- **Test files are grouped on their own at 3 × `pass_lines`**, with no new knob. `plan` groups the non-test files at `pass_lines` as today, then the test files after them at the test cap. A test file over twice that cap still splits at hunks, as an oversized file does today.
+- **Both commands get it.** The collect and `factory review second --diff` share `skip` and `plan`, so neither needs its own change. `SKILL.md:78` becomes "splits the diff into passes of about `[review] pass_lines` changed lines (600 by default; test files in passes of their own at three times that), skipping lockfiles".
 
-**Accepted cost.** A dependency swapped inside a lockfile gets no second opinion. The local review and the security pass still read it, and `factory leaks` still scans it, since `leaks_part` (`src/collect.rs:483`) does not use `skip`. A test pass reads up to 1,800 lines in one go, so it may miss an assertion that a 600-line pass would catch. The evidence says those passes return mostly assertion-strength claims.
+**Accepted cost.** A dependency swapped inside a lockfile gets no second reader beyond the local review's diff read. *(Corrected 2026-12-30, adversarial pass: an earlier draft said the security pass and `factory leaks` still covered it. Neither does. The security pass runs only on security-sensitive diffs (`SKILL.md:65`), and the leaks scan looks for plan ids, history and cites (`src/leaks.rs:1`), not for a swapped dependency.)* A test pass reads up to 1,800 lines in one go, so it may miss an assertion that a 600-line pass would catch. The evidence says those passes return mostly assertion-strength claims. The other options lost:
+- a `[review] test_pass_lines` knob adds a config key, a `factory setup` prompt and docs for a ratio nobody has asked to tune;
+- skipping test files entirely drops the "lost integration test" class PRD-039's second opinion caught (`docs/archive/039-honest-polish-gate/retro.md:17`).
 
-**Acceptance.** On a fixture branch with `Cargo.lock`, two source files and three `tests/*.rs` files, the collect's plan lists `Cargo.lock (lockfile)` under `skipped:`. No pass covers it. The test files share passes with no source file, at the test cap. The existing fixtures, which have no test paths, keep their pass counts.
+**Acceptance.**
+- On a fixture branch with `Cargo.lock`, two source files and three `tests/*.rs` files, the collect's plan lists `Cargo.lock (lockfile)` under `skipped:`. No pass covers it, and the test files share passes with no source file, at the test cap.
+- `factory review second --diff main --dry-run` on the same branch lists the same passes and the lockfile skip.
+- `SKILL.md:78` no longer says "passes of about 600 changed lines", and names "three times that" and "skipping lockfiles" once each.
+- The existing fixtures have no test or lockfile paths (`src/a.rs`, `testdata/a.xsd`, …), so they keep their pass counts.
 
-## 5. FR-3 — The plan flags a same-vendor second opinion
+## 5. FR-3 — `# Collected` flags a same-vendor second opinion
 
-**Today.** `skills/polish/SKILL.md:71` says "Cross-vendor is the entire point", and `:101` says "Where the second opinion and a Claude reviewer agree independently, weight it up". Nothing in the collect compares vendors. `collect::collect` (`src/collect.rs:351-473`) knows only the reviewer (`ResolvedReview`). The plan rows are `changed:`, the file list, `skipped:`, `size:` and `second opinion:` (`:454-472`). The driver resolves each worker role (`ResolvedWorkers::for_role`, `src/config.rs:154-161`). Attended, the session is `[cockpit] provider` (`src/config.rs:59-61`). No code maps a provider to a vendor: no `vendor` function exists in `src/provider.rs`.
+**Today.** `skills/polish/SKILL.md:71` says "Cross-vendor is the entire point", and `:101` says "Where the second opinion and a Claude reviewer agree independently, weight it up". Nothing in the collect compares vendors. `collect::collect` (`src/collect.rs:351-473`) knows only the reviewer (`ResolvedReview`). The plan rows are `changed:`, the file list, `skipped:`, `size:` and `second opinion:` (`:454-472`).
 
-**Decision (2026-12-30, proposed).**
+On the other side:
+- **The polish worker.** The driver resolves it with `worker::effective_worker(run, cfg, "polish")` (`src/worker.rs:612`, called at `src/closeout.rs:287`). That call comes after `closeout::collected` (`:244`), which takes no worker today.
+- **Attended.** The session is `[cockpit] provider` (`src/config.rs:59-61`), with no model.
+- **A worker's environment** carries only `FACTORY_REPO`, `FACTORY_BOARD` and `FACTORY_EVIDENCE` of factory's own (`src/worker.rs:948-952`).
 
-- **`collect::Options` gains the local reviewer** (provider and model).
-  - The driver passes the polish role's worker (`src/closeout.rs:561-567`).
-  - Attended, `factory review collect` passes `[cockpit] provider` when it is set (`src/cli/review.rs:127-131`).
-  - With neither, nothing is compared.
-- **`provider.rs` gains a vendor lookup:** `claude` → Anthropic, `codex` → OpenAI, `agy` → Google. `cursor` and `opencode` front several vendors, so their vendor comes from the model name (OPEN-3).
-- **When both resolve to the same vendor, the plan gets one row after `second opinion:`.** It reads `vendor: same as the local review ({vendor}) — agreement is not independent`. No row when the vendors differ or either is unknown, so today's outputs and tests are unchanged. The `second opinion:` states are not touched, so `reusable` and `pack::collected` need no change.
-- **Polish §2 (`:101`) says what the row means:** with that row, agreement between the second opinion and the local review is not weighted up. The report names the second opinion as same-vendor.
+No code maps a provider to a vendor: no `vendor` function exists in `src/provider.rs`.
 
-*(Corrected 2026-12-30.)* The idea compares against "the builder". The agreement that §2 weights is between the second opinion and the local review, and the local review runs on the polish worker's model. In PRD-040 to PRD-042 the builders ran on `agy:gemini` and polish on `claude:opus` (`docs/archive/042-polish-ux-pass-rules/retro.md:58`). Comparing against the builder would have missed every one of those runs.
+**Decision (2026-12-30, OPEN-3).**
 
-**Accepted cost.** Options grows one field and the driver resolves one more role at collect time. The vendor table is a hand-kept list that a new provider must extend. The other option was to refuse a same-vendor `[review]` in `factory setup`. It lost because the owner chose `claude:opus` on purpose after the agy quota ran out (`docs/archive/038-issues-handling/retro.md:36`), and a reviewer that shares the vendor still adds fresh eyes.
+- **`provider.rs` gains `vendor(provider, model) -> Option<Vendor>`**, spelled `anthropic`, `openai`, `google` or `xai`.
+  - `claude` → `anthropic`.
+  - `codex` → `openai`.
+  - `agy`, `cursor` and `opencode` front several vendors, so their vendor comes from the model name, by prefix:
+    - `claude`, `anthropic/` → `anthropic`;
+    - `gpt`, `o3`, `o4`, `openai/` → `openai`;
+    - `gemini`, `google/` → `google`;
+    - `grok`, `xai/` → `xai`.
+  - Anything else is unknown.
 
-**Acceptance.** A run whose polish worker and `[review]` are both `claude` writes the `vendor: same as the local review (anthropic)` row exactly once in `## Plan`, and the polish pack's `# Collected` carries it. A `claude` polish worker with a `codex` reviewer writes no such row. Polish §2 names the row exactly once.
+  *(Corrected 2026-12-30, adversarial pass: an earlier draft mapped `agy` → Google. agy also serves Claude models: its probe fixture lists `claude-sonnet-4-5` and the parser keeps it (`src/provider.rs:575-597`).)*
+- **`collect::flag_same_vendor(text, local, review) -> String`** returns `text` with one row inserted after its `second opinion:` line: `vendor: same as the local review ({vendor}) — agreement is not independent`. `local` is the provider and model running the local review. It inserts the row only when all three hold:
+  - the line reads `second opinion: reviewed, …`. So a second opinion that actually ran, not `skipped by size`, `skipped (…)` or `fallback owed`;
+  - both vendors are known;
+  - the vendors are equal.
 
-## 6. FR-4 — The security subagent gets a fenced brief that lists every changed file
+  Otherwise it returns `text` unchanged.
+- **It runs where the current local reviewer is known, never frozen into the driver's `collect.md`:**
+  - **The driver.** `closeout::collected` takes the polish worker (the caller moves `effective_worker` above it). It returns `pack::collected(&flag_same_vendor(&text, polish, review), file)` on both the reuse and the fresh path. `pack::collected` copies `## Plan` verbatim, so `pack.rs` does not change. A reused file, or one written before a mid-run worker switch (`src/cli/answer.rs:495`), gets the row for the worker that will read it.
+  - **`factory review collect`** (attended, or the `collect failed` path where the worker runs it itself, `SKILL.md:34`). It applies the function to the file it writes. `local` comes from `FACTORY_RUNNING_AS`, which `Worker::spawn` now sets to the worker's `<provider>:<model>` beside `FACTORY_EVIDENCE`, else from `[cockpit] provider` with no model, else nothing. That file is fresh by construction: the CLI never reuses one (`src/cli/review.rs:114-138`), and its reader is the worker that just ran it.
+- **Polish §2 (`:101`) says what the row means:** with that row, agreement between the second opinion and the local review is not weighted up. The Report bullet (`:230`) and the PR body's Reviewers line say `same vendor` for such a second opinion: `second opinion {model} {✓ \| ✓ same vendor \| unreviewed — why}`.
 
-**Today.** `skills/polish/SKILL.md:65` tells polish to "Brief it with the range yourself: `git diff <base>...HEAD`", in prose, with no template. The subagent then reads one diff of the whole branch. Only the fallback has a fenced brief (`:82-89`). Factory hands the security subagent no packaged diff: it runs `git diff` itself.
+*(Corrected 2026-12-30.)* The idea compares against "the builder". The agreement that §2 weights is between the second opinion and the local review, and the local review runs on the polish worker's model. In PRD-039 to PRD-042 the builders ran on `agy:gemini` and polish on `claude:opus` (`docs/archive/042-polish-ux-pass-rules/retro.md:58`). Comparing against the builder would have missed every one of those runs.
+
+*(Corrected 2026-12-30, adversarial pass.)* An earlier draft wrote the row into `collect.md` from an `Options` field. A reused file (reuse checks only HEAD and the reviewer line, `src/collect.rs:278-289`) would then carry the old polish worker's row after a worker switch, or no row at all. The CLI on the `collect failed` path could only compare against `[cockpit] provider`, not the polish worker. Rendering at read time, with the worker's identity in its environment, is the smallest design that holds on every path. A rejected alternative was to have the skill tell the worker to compare the file's reviewer line with its own vendor: it needs no code, but it is the same by-hand noticing the retros show workers skip.
+
+**Accepted cost.** One new environment variable on every worker, of which only `factory review collect` reads. `closeout::collected` takes one more parameter. The vendor table is a hand-kept list that a new provider or model family must extend; a model it does not know writes no row, as today. Attended with `[cockpit] provider` set to `agy`, `cursor` or `opencode`, there is no model to look up, so no row. The other option was to refuse a same-vendor `[review]` in `factory setup`. It lost because a reviewer that shares the vendor still adds fresh eyes. After the agy quota ran out, the worker roles switched to `claude:opus` and `[review]` produced `claude:opus` too (`docs/archive/038-issues-handling/retro.md:36`). *(Corrected 2026-12-30, adversarial pass: an earlier draft said the owner chose `claude:opus` for the reviewer on purpose; the retro says only that `[review]` produced it.)*
+
+**Acceptance.**
+- **`vendor`.** It maps the following, and returns unknown for `cursor` + `auto`:
+  - `claude` + any model → `anthropic`;
+  - `codex` → `openai`;
+  - `agy` + `gemini-4-neon-high` → `google`;
+  - `agy` + `claude-sonnet-4-5` → `anthropic`;
+  - `cursor` + `gpt-5.4` → `openai`;
+  - `opencode` + `anthropic/claude-sonnet-4-5` → `anthropic`.
+- **The driver's `# Collected`.** With a `claude` polish worker and a `claude` reviewer whose state is `reviewed, …`, it holds `vendor: same as the local review (anthropic)` exactly once, and the file on disk does not. It holds no row in each of these cases:
+  - the same reused file read with a `codex` polish worker;
+  - a `codex` reviewer;
+  - a same-vendor file whose state is `skipped by size`;
+  - a same-vendor file whose state is `fallback owed`.
+- **The CLI.** `factory review collect` run with `FACTORY_RUNNING_AS` naming the reviewer's vendor writes the row once in `## Plan`. Run with no `FACTORY_RUNNING_AS` and no `[cockpit] provider`, it writes none.
+- **The worker env.** A spawned worker's environment holds `FACTORY_RUNNING_AS=<provider>:<model>`.
+- **The skill text.** Polish §2 names the `vendor:` row exactly once. The Report and `assets/pr-body.md`'s Reviewers line each name `same vendor` exactly once.
+
+## 6. FR-4 — The security subagent gets a fenced brief that lists the reviewed range's files
+
+**Today.** `skills/polish/SKILL.md:65` tells polish to "Brief it with the range yourself: `git diff <base>...HEAD`", in prose, with no template. The subagent then reads one diff of the whole branch. Only the fallback has a fenced brief (`:82-89`), and it alone names the later-round range (`<since>..HEAD`, `:84`). `:53` already requires both drive hazards in the local review's and the security pass's prompts (pinned by `tests/skills_bundle.rs::polish_names_the_two_hazards_while_ux_drives`, `:823`). Factory hands the security subagent no packaged diff: it runs `git diff` itself.
 
 *(Corrected 2026-12-30.)*
-- #46 blames "diff packaging" that "can truncate or shard the branch diff". No factory code packages a diff for the security subagent, and the range rule has been in the skill since PRD-017 (2026-11-12). The loss comes from one `git diff` of ~100 files being longer than one tool result returns. The subagent reads the head of it and moves on.
+- #46 blames "diff packaging" that "can truncate or shard the branch diff". No factory code packages a diff for the security subagent, and the range rule has been in the skill since PRD-017 (2026-11-12). The likely loss is one `git diff` of ~100 files being longer than one tool result returns, so the subagent reads the head of it and moves on. That limit is not checked against Claude Code's docs. The per-file read below helps whether or not it is the cause.
 - #48 asks for `Base Branch: main` and `Diff: branch changes` lines. No file in this repo or in the installed skills parses either label (checked by search, 2026-12-30). The ambiguity it reports is real: a label with prose after it on the same line. Its literal labels are not a contract anything reads.
 
-**Decision (2026-12-30, proposed).** The security paragraph gets a fenced brief like the fallback's, with every label on a line of its own and nothing after the value:
+**Decision (2026-12-30).** The security paragraph gets a fenced brief like the fallback's, with every label on a line of its own and nothing after the value:
 
 ```
 Base: <base-branch>
-Range: git diff <base>...HEAD
-Files: <the plan's changed files, security-sensitive first: handlers, middleware, validation, policy, auth, migrations, config; then the rest; tests, generated files and snapshots last>
-Read each file's diff on its own: git diff <base>...HEAD -- <file>. Never one diff of the whole branch.
-Read-only: no git switch, checkout, stash, or test runs that touch a database the drive uses.
+Range: git diff <base>...HEAD   (<since>..HEAD on a later round)
+Files: <every file `git diff --name-only` prints for that range, security-sensitive first: handlers, middleware, validation, policy, auth, migrations, config; then the rest; tests, generated files and snapshots last>
+Read each file's diff on its own: git diff <range> -- <file>. Never one diff of the whole branch.
+Read-only: no git switch, checkout or stash. No test run that writes the database a UX drive uses, and no edit to a file the running build or the harness's freshness check reads.
 Report the range you reviewed and every listed file you did not read.
 ```
 
-The base is the branch name the polish run was given, never `HEAD` or a detached-HEAD label. The local review keeps the `code-review` skill call, which takes no brief.
+- **The base** is the branch name the polish run was given, never `HEAD` or a detached-HEAD label.
+- **`<since>`** is the commit polish passed as `--since` to the collect.
+- **The file list comes from git, not the plan**, so it holds on a later round and on the last-resort path where no plan exists. It also names files the collect skipped (a lockfile), which the plan's file list leaves out (`src/collect.rs:461-467`).
+- **The local review is unchanged.** Its `code-review` call already carries the hazards and the reader's questions (`:53`, `:61`).
+
+*(Corrected 2026-12-30, adversarial pass.)* An earlier draft:
+- said the `code-review` skill call "takes no brief" — `:53` and `:61` give it a prompt;
+- listed "the plan's changed files" — they are only the kept files, and only those since the last review on a later round (`src/collect.rs:361-383`), and there is no plan on the last-resort path;
+- had a Read-only line that named only the database hazard, against the pinned `:53` rule that the security pass's prompt carries both.
 
 **Accepted cost.** The brief grows with the file list (100 paths is about 4 KB). The subagent makes one `git diff` call per file instead of one in total. The other option was to have the driver write the security diff to a file, as `diff_pass_prompt` does (`src/review.rs:1519-1544`). It lost because that is code, and the same tool-result limit hits a single big file read.
 
-**Acceptance.** Polish §1 holds the fenced security brief exactly once. Its `Base:` and `Range:` lines each stand alone. It names the per-file read, and it asks for the files the subagent did not read. The phrases `polish_security_pass_reviews_the_base_range` pins (`tests/skills_bundle.rs:388-402`) stay in the security paragraph.
+**Acceptance.**
+- Polish §1 holds the fenced security brief exactly once. Its `Base:` and `Range:` lines each stand alone, its `Range:` line names `<since>..HEAD`, and its `Files:` line names `git diff --name-only`.
+- It names the per-file read, both hazards in its `Read-only:` line, and the files the subagent did not read.
+- The phrases `polish_security_pass_reviews_the_base_range` (`tests/skills_bundle.rs:388-402`) and `polish_names_the_two_hazards_while_ux_drives` pin stay unique in §1.
 
 ## 7. FR-5 — A claim repeated across passes is triaged once
 
@@ -154,12 +236,12 @@ The base is the branch name the polish run was given, never `HEAD` or a detached
 
 *(Corrected 2026-12-30.)*
 - #46's "pre-verified Claims index with file:line and severity" already exists.
-- #50's per-row triage tag (`fix-now | idea | rebut`) is judgment. The collect is mechanical, and the reviewer that wrote the claim has none of the PRD's context (`:99`). OPEN-6 weighs it.
+- #50's per-row triage tag (`fix-now | idea | rebut`) is judgment. The collect is mechanical, and the reviewer that wrote the claim has none of the PRD's context (`:99`). OPEN-6 weighed it.
 - A machine dedupe would rarely fire. Passes split the files between them, so two passes rarely cite the same `file:line`.
 
-**Decision (2026-12-30, proposed).** One paragraph in §2: when several index rows make the same claim about different files (the same assertion gap in ten test files), the worker treats them as one finding with many locations. It verifies two of them at `file:line`, triages that finding once, and lists every location under it. A row that turns out different on inspection leaves the group.
+**Decision (2026-12-30).** One paragraph in §2: when several index rows make the same claim about different files (the same assertion gap in ten test files), the worker treats them as one finding with many locations. It verifies two of them at `file:line`, triages that finding once, and lists every location under it. A row that turns out different on inspection leaves the group.
 
-**Accepted cost.** Checking two locations instead of every one can miss the one location where the claim is false, or where it is worse. The finding's fix still touches every location, so a wrong one shows up when the fix is applied.
+**Accepted cost.** Checking two locations instead of every one can miss the one location where the claim is false, or where it is worse. The finding's fix still touches every location, so a wrong one shows up when the fix is applied. The test proves the text only; no test can show that a worker checks two locations.
 
 **Acceptance.** Polish §2 holds the repeated-claim rule exactly once, with "triage it once" and the two-location check.
 
@@ -167,7 +249,7 @@ The base is the branch name the polish run was given, never `HEAD` or a detached
 
 **Today.** `skills/polish/SKILL.md:57` says "The batch starts after the plan is known", then "when a collect that is still running ends up owing them, they run as a second foreground batch". `:48` counts "the background collect" among the things that run beside `/ux`. The collect writes its file once, at the end (`src/collect.rs:468-472`; `src/cli/review.rs:133-136`). The batch, and `/ux` with it, therefore starts only after the collect has exited. Neither clause can happen. PRD-042's own polish found this (`docs/archive/042-polish-ux-pass-rules/retro.md:23`).
 
-**Decision (2026-12-30, proposed).** Delete the second-batch sentence from `:57`, and drop "the background collect" from `:48`'s list. If OPEN-7 is taken (a collect that writes its plan first), both come back in that FR instead.
+**Decision (2026-12-30).** Delete the second-batch sentence from `:57`, and drop "the background collect" from `:48`'s list. OPEN-7, the only thing that would bring them back, was left out.
 
 **Accepted cost.** `tests/skills_bundle.rs::polish_waits_for_ux_in_one_foreground_batch` pins the sentence (`:844`), so it is in `authorized_tests`. The test keeps its other pins.
 
@@ -175,66 +257,28 @@ The base is the branch name the polish run was given, never `HEAD` or a detached
 
 ## 9. Decisions log
 
-- **OPEN-1 — The fallback cap (FR-1)?**
-  - **Recommended: 8 agents, grouped by layer.** The idea's example came out at 8 + 1, upstream workers grouped into 7 or 9, and #37 put the line at "> 8 passes".
-  - 6 agents: fewer tokens, but over 3,000 lines per agent on a 20k diff.
-  - 12 agents: closer to today's coverage, but twice the spawns.
-  - Unblocks: a number. The skill text names it once.
-- **OPEN-2 — The test-file pass size (FR-2)?**
-  - **Recommended: 3 × `[review] pass_lines`, no new knob.** It scales with the owner's setting and adds no config.
-  - A `[review] test_pass_lines` knob: tunable, but a new key in `config.rs`, in `factory setup` and in the docs.
-  - Skip test files from the second opinion entirely: the cheapest, but it drops the "lost integration test" class of finding that PRD-039's second opinion caught (`docs/archive/039-honest-polish-gate/retro.md:17`).
-- **OPEN-3 — How vendors are told apart behind `cursor` and `opencode` (FR-3)?**
-  - **Recommended: a model-name prefix table** (`claude`, `anthropic/` → Anthropic; `gpt`, `o3`, `o4`, `openai/` → OpenAI; `gemini`, `google/` → Google; `grok`, `xai/` → xAI). Anything else is unknown and writes no row.
-  - Provider-level only: `cursor` and `opencode` are always unknown. Simpler, but blind to a `cursor` + `claude-*` reviewer beside a Claude worker.
-  - Ask the owner to declare the vendor in `[review]`: exact, but a new knob for a fact the model name already carries.
-- **OPEN-4 — #37.1: short-circuit doomed passes on an auth or quota error?**
-  - Evidence of cost: none, so the recommendation is to leave it out.
-  - *(Corrected 2026-12-30.)* The collect has probed the reviewer before any pass since PRD-026 (`src/collect.rs:538`, 2026-11-25, before #37). For Cursor it catches a lost login and a usage limit with no pass run (`src/review.rs:846-866`; `tests/review.rs:620-638`). Agy and OpenCode must list the model. Claude and Codex answer only `--version` (`src/review.rs:811`), which cannot see auth or quota, so their passes do start. They all start at once and each fails in seconds, so the collect still ends in seconds with a classified cause (`src/collect.rs:576-584`).
-  - Options:
-    - (a) Leave it.
-    - (b) Run pass 1 alone first. This adds a whole pass (100–600 s) to every healthy collect.
-    - (c) A probe that spends tokens (`claude -p ok`). This costs tokens on every collect.
-- **OPEN-5 — #50.2 and #46.2: inline `factory review settled <NNN>` in the polish pack?**
-  - Evidence: the two issues' "re-read the full log/PRD". Recommend leaving it out.
-  - *(Corrected 2026-12-30.)* Most of this is already there:
-    - Every second-opinion pass prompt has carried the settled block since PRD-017 (`src/collect.rs:416`, with the driver passing `feature` at `src/closeout.rs:563`). The reviewer is told to name an entry its finding contradicts (`skills/polish/SKILL.md:88`).
-    - The polish pack carries the whole `# Log` (`src/pack.rs:103-115`, `:817`).
-    - The pack names `prd.md` as its file (`src/pack.rs:788`), and §0 reads its Decisions log and Non-goals.
-  - Inlining the block would add up to 32 KiB (`src/settled.rs:12`) of text the worker already has. The only thing it adds is that superseded ADs are dropped.
-  - Options:
-    - (a) Leave it.
-    - (b) Replace `# Log` with the settled block. This touches `src/pack.rs`, which PRD-047 is also editing.
-- **OPEN-6 — #50.1: a triage tag or severity floor on the claims index?**
-  - Evidence: #50. Recommend leaving it out.
-  - The collect cannot triage. The reviewer could add a column, but it has no PRD context, and §2:99 already says its findings are claims, not instructions.
-  - A severity floor (unattended polish parks every low claim into one idea) drops cheap forced fixes. FR-2 and FR-5 cut the volume at the source and at triage instead.
-  - Options:
-    - (a) Leave it.
-    - (b) A reviewer-written `scope` column.
-    - (c) A low-severity floor in the contract.
-- **OPEN-7 — Wait idea item 1: how a headless worker waits for a background collect?**
-  - Evidence: none, so the recommendation is to leave it out. No retro records a `collect failed` polish (searched `docs/archive/*/retro.md`, 2026-12-30). Inside a run the driver collects before the worker spawns (`src/closeout.rs:244-251`).
-  - Options:
-    - (a) Leave it.
-    - (b) Treat `collect failed` in a run as `fallback owed`, plus a foreground `factory leaks`. This is one skill sentence and has no wait at all.
-    - (c) A collect that writes `## Plan` first. That is code, and it brings FR-6's clauses back.
-- **OPEN-8 — Wait idea item 3: name more drive hazards (a bundle rebuild, a cache or queue flush)?**
-  - Evidence: none, so the recommendation is to leave it out. The idea came from PRD-042's review, not from a run, and PRD-042 settled the two hazards (its OPEN-1). No run since has broken a drive this way.
+- ~~**OPEN-1** — The fallback cap (FR-1)?~~ Settled 2026-12-30: 8 agents in total, the user-facing-prose agent included, grouped by layer with tests as one of the layers; each group is about the diff's lines divided across the agents, rounded up (FR-1). 6 agents lost on lines per agent, 12 on spawns.
+- ~~**OPEN-2** — The test-file pass size (FR-2)?~~ Settled 2026-12-30: 3 × `[review] pass_lines`, no new knob (FR-2). A `test_pass_lines` knob lost on config surface; skipping tests lost the "lost integration test" class.
+- ~~**OPEN-3** — How vendors are told apart behind `cursor` and `opencode` (FR-3)?~~ Settled 2026-12-30: a model-name prefix table, applied to `agy` too, since agy serves Claude models (FR-3). Provider-level only lost because it is blind to a `cursor` + `claude-*` reviewer. A declared vendor in `[review]` lost as a knob for a fact the model name carries.
+- ~~**OPEN-4** — #37.1: short-circuit doomed passes on an auth or quota error?~~ Settled 2026-12-30: left out (§12). *(Corrected 2026-12-30.)* The collect has probed the reviewer before any pass since PRD-026 (`src/collect.rs:538`). Claude and Codex answer only `--version` (`src/review.rs:811`), so their doomed passes start, but all at once, and the collect ends in seconds with a classified cause (`src/collect.rs:576-584`).
+- ~~**OPEN-5** — #50.2 and #46.2: inline `factory review settled <NNN>` in the polish pack?~~ Settled 2026-12-30: left out (§12). Every second-opinion pass prompt already carries the settled block (`src/collect.rs:416`, the rule at `src/review.rs:1629`), and the pack carries `# Log` and names `prd.md`. *(Corrected 2026-12-30, adversarial pass: an earlier draft cited `SKILL.md:88`, which is the fallback brief's version of the rule.)*
+- ~~**OPEN-6** — #50.1: a triage tag or severity floor on the claims index?~~ Settled 2026-12-30: left out (§12). The collect cannot triage, and the reviewer has no PRD context; FR-2 and FR-5 cut the volume instead.
+- ~~**OPEN-7** — Wait idea item 1: how a headless worker waits for a background collect?~~ Settled 2026-12-30: left out (§12). No retro records a `collect failed` polish, and inside a run the driver collects before the worker spawns (`src/closeout.rs:244-251`).
+- ~~**OPEN-8** — Wait idea item 3: name more drive hazards (a bundle rebuild, a cache or queue flush)?~~ Settled 2026-12-30: left out (§12). PRD-042 settled the two hazards, and no run since has broken a drive this way.
 
 ## 10. QA plan
 
 **Gate**: `cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test && claude plugin validate mods/cockpit && claude plugin test mods/cockpit` *(declared in project.toml)*
-**Surface**: CLI (`factory review collect`, `factory review second`, the driver's collect) and the `/polish` skill text a worker reads.
-**Harness**: gate-only. The CLI is driven by `tests/review.rs` against the stub reviewer (`tests/stubs/cursor-review.jsonl`), and the skill text by `tests/skills_bundle.rs`.
+**Surface**: CLI (`factory review collect`, `factory review second`, the driver's collect and its `# Collected` section) and the `/polish` skill text a worker reads.
+**Harness**: gate-only. The CLI is driven by `tests/review.rs` against the stub reviewer (`tests/stubs/cursor-review.jsonl`), the driver's `# Collected` by the `closeout` unit tests, and the skill text by `tests/skills_bundle.rs` and `tests/asset_text.rs`.
 **Seed state**: none needed. The tests build their own fixture branches (`branch(...)` in `tests/review.rs`).
 
 | FR | Proof on the real surface | Evidence | Human? |
 |---|---|---|---|
-| FR-1 | run `cargo test polish_fallback_is_capped_and_names_what_had_no_second_reader`: §1 holds the cap, the layer grouping, the no-agent cases and the user-prose agent once each; the PR body shape names `no second reader` | test transcript | no |
-| FR-2 | run `cargo test collect_skips_lockfiles_and_groups_tests_apart`: a fixture branch with `Cargo.lock`, two sources and three `tests/*.rs` yields `Cargo.lock (lockfile)` under `skipped:`, and test-only passes at the test cap | test transcript | no |
-| FR-3 | run `cargo test collect_flags_a_same_vendor_second_opinion`: same vendor writes the `vendor:` row once and the polish `# Collected` carries it; a cross-vendor pair writes none. Run `cargo test polish_does_not_weight_same_vendor_agreement` for §2 | test transcript | no |
-| FR-4 | run `cargo test polish_security_brief_lists_every_file_on_its_own_lines`: the fenced brief's `Base:` and `Range:` lines stand alone, with the per-file read and the unread-files report | test transcript | no |
+| FR-1 | run `cargo test polish_fallback_caps_eight_agents_by_layer_and_names_what_had_no_second_reader`: §1 holds the cap, the prose agent counted in it, the layer list with tests, `⌈C / k⌉` and the one no-agent case once each, and neither old rule; the Report and the PR body name `no second reader` once | test transcript | no |
+| FR-2 | run `cargo test collect_skips_lockfiles_and_groups_tests_apart`: `Cargo.lock (lockfile)` under `skipped:`, test-only passes at the test cap. Run `cargo test review_second_dry_run_skips_lockfiles_and_groups_tests_apart` for the same branch through `factory review second`, and `cargo test polish_last_resort_describes_test_passes_and_the_lockfile_skip` for `SKILL.md:78` | test transcript | no |
+| FR-3 | run `cargo test vendor_comes_from_the_provider_or_the_model_name`, `cargo test polish_collected_flags_a_same_vendor_second_opinion` (row once; none after a worker switch on a reused file, cross-vendor, `skipped by size` or `fallback owed`; the file on disk unchanged), `cargo test review_collect_flags_same_vendor_from_the_running_worker`, `cargo test workers_get_their_own_provider_and_model_in_the_env`, and `cargo test polish_does_not_weight_same_vendor_agreement` (§2, Report and PR body) | test transcript | no |
+| FR-4 | run `cargo test polish_security_brief_lists_the_range_files_on_their_own_lines`: the fenced brief's `Base:` and `Range:` lines stand alone, the later-round range, `git diff --name-only`, the per-file read, both hazards and the unread-files report | test transcript | no |
 | FR-5 | run `cargo test polish_triages_a_repeated_claim_once` | test transcript | no |
 | FR-6 | run `cargo test polish_waits_for_ux_in_one_foreground_batch`: the batch rule stays and neither dead clause is present | test transcript | no |
 
@@ -248,33 +292,44 @@ _(Not sliced yet. Run `/slice`, or write "No slices — build straight from this
 - **`_shared/models.md`'s second-opinion rules.** Unchanged. FR-3 flags a same-vendor case. It does not redefine the role. PRD-048 also edits that file.
 - **The leaks scan.** Unchanged. It never used `skip`, and it still scans lockfiles and tests.
 - **Not handled: a same-vendor flag on `factory review second`'s own output** (the last resort). Accepted 2026-12-30: it runs only when the collect left no file, and no retro reached it. Revisit if a last-resort run misweights agreement.
+- **Not handled: short-circuiting doomed passes on an auth or quota error** (#37.1, OPEN-4). Accepted 2026-12-30: the probe already catches Cursor, agy and OpenCode, and a Claude or Codex collect with lost auth still ends in seconds with its cause named. Running pass 1 alone first would add a whole pass to every healthy collect, and a token-spending probe would cost on every collect. Revisit if a collect with lost auth or quota runs for minutes.
+- **Not handled: inlining `factory review settled <NNN>` in the polish pack** (#50.2, #46.2, OPEN-5). Accepted 2026-12-30: the worker already has the log and the PRD, and the block would add up to 32 KiB (`src/settled.rs:12`) whose only gain is dropping superseded ADs. Revisit if a polish worker acts on a superseded AD.
+- **Not handled: a triage tag or severity floor on the claims index** (#50.1, OPEN-6). Accepted 2026-12-30: triage is judgment the collect and a context-less reviewer cannot make, and a floor drops cheap forced fixes. Revisit if an index after FR-2 and FR-5 still takes most of a polish's turns.
+- **Not handled: how a headless worker waits for a background collect** (wait idea item 1, OPEN-7). Accepted 2026-12-30: no retro records a `collect failed` polish. Revisit on the first one that stalls or ends its turn waiting.
+- **Not handled: more drive hazards, such as a bundle rebuild or a cache or queue flush** (wait idea item 3, OPEN-8). Accepted 2026-12-30: PRD-042 settled two, and no run has broken a drive another way. Revisit when one does.
 - **Not handled: a cap on the post-fix `/ux` re-drive** (wait idea item 3). Accepted 2026-12-30: no run re-fixed a UX state more than once. Revisit if a polish loops on one state.
 - **Not handled: a machine dedupe of the claims index.** Accepted 2026-12-30: passes split the files between them, so same-location duplicates are rare (FR-5). Revisit if an index shows the same `file:line` from several passes.
 - **Not handled: a non-test "harness script" class at the coarser cap** (#59 bullet: test files and harness scripts). Accepted 2026-12-30: `is_test_path` has no rule for harness scripts, and they differ by stack. Revisit if harness-script passes are named as slow again.
 
 ## 13. Verification notes
 
-Checked on branch `drafts/2026-12-30` (tip `53e614f`), 2026-12-30. **Re-verify at slice entry.**
+Checked on branch `drafts/2026-12-30` (tip `53e614f`), 2026-12-30; rechecked at `dececcc` the same day for the adversarial pass. **Re-verify at slice entry.**
 
 - `skills/polish/SKILL.md:80`: the fallback is "one per pass of about 600 changed lines". No test pins that phrase (searched `tests/*.rs`).
 - `skills/polish/SKILL.md:57` and `:48`: the dead clauses. `tests/skills_bundle.rs:844` pins the `:57` sentence, which is why it is in `authorized_tests`.
+- `skills/polish/SKILL.md:53`: both hazards go in the local review's and the security pass's prompts, pinned at `tests/skills_bundle.rs:823`. `:61`: the local review's prompt carries a reader's questions.
 - `skills/polish/SKILL.md:65`: the security brief is prose only. `tests/skills_bundle.rs:388-402` pins four phrases in that paragraph, and FR-4 keeps them.
+- `skills/polish/SKILL.md:78`: the last resort "splits the diff into passes of about 600 changed lines". No test pins it.
 - `skills/polish/SKILL.md:101`: the "weight it up" rule. No test pins it.
 - `src/collect.rs:538`: the collect probes before any pass. `src/review.rs:811`: Claude and Codex probe with `--version` only.
 - `src/review.rs:1391-1458`: every pass starts at once. `src/config.rs:260-261`: the defaults are `timeout_secs` 1800 and `pass_lines` 600.
-- `src/review.rs:298-336`: `skip` has no lockfile rule. `src/review.rs:92-121`: `plan` uses one cap for every file.
-- `src/testguard.rs:101-123`: `is_test_path`, which FR-2 calls read-only.
+- `src/review.rs:298-336`: `skip` has no lockfile rule. `src/review.rs:92-118`: `plan` uses one cap for every file. `src/cli/review.rs:172-183`: `review second --diff` calls both.
+- `src/testguard.rs:101-123`: `is_test_path`, which FR-2 calls read-only. `testdata/` is not a test path.
+- `src/collect.rs:361-383`: with `--since` the plan lists only files changed since that commit. `:461-467`: the plan lists kept files; skipped ones go under `skipped:`.
+- `src/collect.rs:278-289`: reuse checks the head line, the reviewer line and three failure markers, nothing about the worker. `src/cli/answer.rs:495`: the workers can switch mid-run.
 - `src/collect.rs:226-244`, `:586-591`: the claims index exists and is sorted by severity. It dates from PRD-029 (commit `00287c4`, 2026-11-27).
-- `src/collect.rs:416` and `src/closeout.rs:561-567`: the settled block is in every driver pass prompt (PRD-017, commit `37f88b3`).
-- `src/pack.rs:204-241`: `pack::collected` copies `## Plan` verbatim, so FR-3's row reaches the worker with no pack change.
-- `src/pack.rs:809-817`: the polish pack carries `# Collected` and `# Log`. `factory review settled` is not inlined (OPEN-5).
-- `src/provider.rs:32-38`: there are five providers and no vendor concept.
-- `tests/review.rs`: the fixtures use the names `a`, `b` and `big`, with no test or lockfile paths. That is why FR-2 changes no existing assertion.
+- `src/collect.rs:416` and `src/closeout.rs:561-567`: the settled block is in every driver pass prompt (PRD-017, commit `37f88b3`). `src/review.rs:1629`: the pass prompt's rule for contradicting it.
+- `src/pack.rs:204-241`: `pack::collected` copies `## Plan` verbatim, so a row inserted into the text before the call reaches the worker with no pack change.
+- `src/closeout.rs:244` calls `collected` before `:287` resolves the polish worker. `src/closeout.rs:525-621`: both the reuse and the fresh path end in `pack::collected`; a failed collect returns `collect failed:` (`:618`).
+- `src/worker.rs:948-952`: the factory env a worker gets. `src/worker.rs:612`: `effective_worker`. `src/config.rs:354`: `FACTORY_WORKER_PROVIDER` is taken (a config override), hence the different name `FACTORY_RUNNING_AS`.
+- `src/provider.rs:32-38`: there are five providers and no vendor concept. `src/provider.rs:575-597`: agy lists `claude-sonnet-4-5`.
+- `tests/review.rs`: the fixtures use paths like `src/a.rs` and `testdata/a.xsd`, with no test or lockfile paths. That is why FR-2 changes no existing assertion. *(Corrected 2026-12-30, adversarial pass: an earlier draft named them "a, b and big".)*
 
 **Sequencing and collisions with the drafts written in parallel:**
-- `skills/polish/SKILL.md`: PRD-048 (the polish workflow-file rule). Land one, then rebase the other. The two edit different paragraphs.
-- `src/closeout.rs`: PRD-046 (driver resume and crash edges). FR-3 touches only `collected()` at `:561-567`.
-- `src/pack.rs`: PRD-047 (caps). This PRD does not change it unless OPEN-5 (b) is chosen.
+- `skills/polish/SKILL.md`: no other draft edits it. PRD-048 says it leaves the file alone (`docs/features/048-skill-text-bars/prd.md:54`). *(Corrected 2026-12-30, adversarial pass: an earlier draft said PRD-048 edits it.)* All six of 043-048 edit `skills/`, so each takes a bump, and the bump files and cockpit pins collide on every merge: whichever lands second rebumps.
+- `src/closeout.rs`: PRD-046 (driver resume and crash edges) and PRD-047 (`refresh_numbers`). FR-3 touches only `collected()` (`:525-621`) and its call at `:244`.
+- `src/worker.rs`: PRD-044 (worker hook guard) works on the shims and the hook (`:544-560`, `:739`). FR-3 adds one `cmd.env` beside `:952`.
+- `src/pack.rs`: PRD-047 (caps). This PRD does not change it.
 - `src/testguard.rs`: PRD-045. FR-2 only calls `is_test_path` and does not edit the file.
-- `assets/pr-body.md`: PRD-047 may change its Gate line. FR-1 touches only the Reviewers line (`:36`).
+- `assets/pr-body.md`: no other draft names it. *(Corrected 2026-12-30, adversarial pass: an earlier draft said PRD-047 may change its Gate line. PRD-047 mentions the PR body only as a reader of inner-loop counts, at `:35`.)* FR-1 and FR-3 touch only the Reviewers line (`:36`).
 - `skills/_shared/models.md`: PRD-048. This PRD does not touch it.

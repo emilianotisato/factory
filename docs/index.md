@@ -24,7 +24,7 @@
 
 A slice is `pending → building → done`, or `blocked` while it waits on the owner.
 
-**Build order:** 001 to 033 are archived (harvested 2026-11-30). 034 and 035 are shipped, not harvested. 036 before 037 — both edit `src/checkpoint.rs`, and 037's last-checkpoint path has to land on top of 036's named-test check.
+**Build order:** 001 to 042 are archived (harvested 2026-12-29). Queue, agreed 2026-12-30: 047 → 044 → 046 → 045 → 043 → 048. 047 first: its token and minute counts feed every run's budget. 045 and 048 both edit `assets/autonomy.md`, and 043 and 044 both edit `src/worker.rs` (different spots), so the second of each pair rebases. 043 and 048 both edit `skills/`, so each carries a version bump and a relock: they ship one after the other, never in parallel.
 
 **Retired numbers — never reused:** _(none yet)_
 
