@@ -111,3 +111,7 @@ red if: the status is always `"rejected"` (the pause line reads `paused: rejecte
 - **FR-4**: `run cargo test an_agy_quota_reached_pauses_naming_its_cause_until_the_reset`. The transcript must show the printed `paused: quota reached — …` line (run it with `-- --nocapture`, or have the test's assertion message print the captured line). The expected reset of now + 292,302 s comes from the fixture's `Resets in 81h11m42s`.
 
 **Acceptance:** after the checkpoint, each row's transcript is in this slice's Progress.
+
+**Code-review fixes (2026-12-30).**
+- The reset guessed from a `Resets in` message overrode the exact `resetsAt` of an earlier agy `rate_limit_event`. `detect_rate_limit` now always fills `resets_at`, so the agy arms' `.or(prev_reset)` never ran. The fix is `Norm::fail_with_reset`: the event's own reset comes first, then the stream's earlier one, then the message guess. `an_agy_usage_limit_keeps_the_reset_its_rate_limit_event_named` now covers a quota message after a `rate_limit_event`.
+- `resets_in_secs` read `500ms` as 500 minutes, an 8 h 20 min pause for a reset half a second away. It also stopped at a space, so `1h 20m` read as 1 h. It now takes spaces between parts, `d` and `ms`, with `ms` rounded up to whole seconds. `a_resets_in_duration_is_read_as_seconds` covers `1h 20m.`, `2d3h`, `500ms` and `1m500ms`.

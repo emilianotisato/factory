@@ -545,8 +545,9 @@ pub fn worker_ms(w: &WorkerRow) -> Option<u64> {
     if let (Some(start), Some(end)) = (
         clock::from_rfc3339(&w.started_at),
         w.ended_at.as_deref().and_then(clock::from_rfc3339),
-    ) {
-        return Some(end.saturating_sub(start).saturating_mul(1000));
+    ) && let Some(secs) = end.checked_sub(start)
+    {
+        return Some(secs.saturating_mul(1000));
     }
     w.duration_ms.map(|v| v.max(0) as u64)
 }
@@ -1348,6 +1349,24 @@ mod tests {
         );
         let nums = crate::retro::numbers(run.db(), run.id().as_str(), &repo).unwrap();
         assert_eq!(minutes_cell(&nums), "0");
+
+        run.db()
+            .conn()
+            .execute(
+                "UPDATE workers SET started_at = ?2, ended_at = ?3 WHERE run_id = ?1",
+                rusqlite::params![
+                    run.id().as_str(),
+                    "2026-12-12T19:11:09Z",
+                    "2026-12-12T18:53:39Z",
+                ],
+            )
+            .unwrap();
+        let r = compute(run.db(), run.id().as_str(), None).unwrap();
+        assert!(
+            r.lines().iter().any(|l| l == "polish_minutes: 0.28"),
+            "{:?}",
+            r.lines()
+        );
 
         run.db()
             .conn()

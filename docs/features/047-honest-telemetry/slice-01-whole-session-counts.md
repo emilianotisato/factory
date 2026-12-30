@@ -68,3 +68,6 @@ red if: the `minutes` closure keeps summing `n(w.duration_ms)`.
 - **FR-1, Human row**: the owner runs `cargo run -- report 138-20261212-ed30` on his own store at review. That run belongs to another repo and its store is unreachable from an unattended build. It sits in [`qa-guide.md`](qa-guide.md), and the checkpoint does not drive it.
 
 **Acceptance:** after the checkpoint, the run row's two transcripts are in this slice's Progress, and the Progress names the Human row as left to `qa-guide.md`.
+
+**Code-review fixes (2026-12-30).**
+- `report::worker_ms` returned 0 when `ended_at` was earlier than `started_at`: `saturating_sub` gave `Some(0)` before the `duration_ms` fallback. A clock step between spawn and settle would have zeroed a worker's minutes. It now falls back to `duration_ms` when the end is before the start, and `polish_minutes_are_the_workers_wall_clock` covers that case (`0.28`).

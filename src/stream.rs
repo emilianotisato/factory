@@ -558,14 +558,24 @@ fn resets_in_secs(msg: &str) -> Option<u64> {
     let mut rest = &lower[lower.find(needle)? + needle.len()..];
     let mut total: u64 = 0;
     let mut matched = false;
-    for (unit, mult) in [(b'h', 3600u64), (b'm', 60u64), (b's', 1u64)] {
+    for unit in ["d", "h", "m", "s", "ms"] {
+        rest = rest.trim_start_matches(' ');
         let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
-        if digits > 0 && rest.as_bytes().get(digits) == Some(&unit) {
-            let n: u64 = rest[..digits].parse().ok()?;
-            total = total.checked_add(n.checked_mul(mult)?)?;
-            rest = &rest[digits + 1..];
-            matched = true;
+        let after = &rest[digits..];
+        if digits == 0 || !after.starts_with(unit) || (unit == "m" && after.starts_with("ms")) {
+            continue;
         }
+        let n: u64 = rest[..digits].parse().ok()?;
+        let secs = match unit {
+            "d" => n.checked_mul(86_400)?,
+            "h" => n.checked_mul(3_600)?,
+            "m" => n.checked_mul(60)?,
+            "s" => n,
+            _ => n.div_ceil(1_000),
+        };
+        total = total.checked_add(secs)?;
+        rest = &after[unit.len()..];
+        matched = true;
     }
     matched.then_some(total)
 }
@@ -799,6 +809,11 @@ impl Norm {
 
     /// A failure ends the worker the way a Claude error result does: its message, not earlier narration, is the result.
     fn fail(&mut self, msg: &str, event: &Value) {
+        self.fail_with_reset(msg, event, None);
+    }
+
+    /// `known_reset` outranks a reset guessed from the message's `Resets in`.
+    fn fail_with_reset(&mut self, msg: &str, event: &Value, known_reset: Option<u64>) {
         self.s.is_error = true;
         self.s.has_result = true;
         self.turn.clear();
@@ -806,10 +821,11 @@ impl Norm {
         if !msg.trim().is_empty() {
             self.error = Some(msg.to_string());
         }
-        let limit = detect_rate_limit(msg, resets_at(event)).or_else(|| {
+        let reset = resets_at(event).or(known_reset);
+        let limit = detect_rate_limit(msg, reset).or_else(|| {
             status_429(event).then(|| RateLimit {
                 status: Some("rejected".into()),
-                resets_at: resets_at(event),
+                resets_at: reset,
                 utilization_pct: None,
             })
         });
@@ -1123,10 +1139,7 @@ impl Norm {
                 if is_err {
                     let prev_reset = self.s.rate_limit.as_ref().and_then(|rl| rl.resets_at);
                     let msg = str_at(r, &["/error", "/response", "/finished_reason"]).unwrap_or("");
-                    self.fail(msg, v);
-                    if let Some(rl) = &mut self.s.rate_limit {
-                        rl.resets_at = rl.resets_at.or(prev_reset);
-                    }
+                    self.fail_with_reset(msg, v, prev_reset);
                 } else {
                     self.s.has_result = true;
                     if let Some(resp) = str_at(r, &["/response"]).filter(|s| !s.trim().is_empty()) {
@@ -1137,10 +1150,7 @@ impl Norm {
             "error" => {
                 let prev_reset = self.s.rate_limit.as_ref().and_then(|rl| rl.resets_at);
                 let msg = str_at(v, &["/message", "/error/message", "/error"]).unwrap_or("error");
-                self.fail(msg, v);
-                if let Some(rl) = &mut self.s.rate_limit {
-                    rl.resets_at = rl.resets_at.or(prev_reset);
-                }
+                self.fail_with_reset(msg, v, prev_reset);
             }
             _ => {}
         }
@@ -1603,6 +1613,16 @@ mod tests {
         let (_, s) = parse_for(Provider::Agy, &agy);
         assert_eq!(s.rate_limit.unwrap().resets_at, Some(1_791_592_200));
 
+        let quota = [
+            r#"{"event":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":1791592200}}"#,
+            r#"{"event":"result","result":{"conversation_id":"a1","status":"ERROR","response":"","error":"Individual quota reached. Resets in 81h11m42s."}}"#,
+        ]
+        .join("\n");
+        let (_, s) = parse_for(Provider::Agy, &quota);
+        let rl = s.rate_limit.unwrap();
+        assert_eq!(rl.status.as_deref(), Some("quota reached"));
+        assert_eq!(rl.resets_at, Some(1_791_592_200));
+
         let mid = [
             r#"{"event":"init","conversation_id":"a1","init":{"model":"gemini-x","cwd":"/x"}}"#,
             r#"{"event":"step_update","step_update":{"conversation_id":"a1","step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":"Working"}}"#,
@@ -1720,6 +1740,10 @@ mod tests {
         assert_eq!(resets_in_secs("Resets in 81h11m42s."), Some(292_302));
         assert_eq!(resets_in_secs("resets in 20m"), Some(1_200));
         assert_eq!(resets_in_secs("Resets in 45s"), Some(45));
+        assert_eq!(resets_in_secs("Resets in 1h 20m."), Some(4_800));
+        assert_eq!(resets_in_secs("Resets in 2d3h"), Some(183_600));
+        assert_eq!(resets_in_secs("Resets in 500ms"), Some(1));
+        assert_eq!(resets_in_secs("Resets in 1m500ms"), Some(61));
         assert_eq!(resets_in_secs("Resets in soon"), None);
         assert_eq!(resets_in_secs("Quota reached"), None);
     }
