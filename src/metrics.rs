@@ -2,7 +2,9 @@
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
+use regex::Regex;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -191,7 +193,25 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     out
 }
 
-/// `Exit code <n>` is how Claude Code's `Bash` result reports a nonzero exit; `FAIL` is the fixture gate's.
+static EXIT_TOKEN: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?:^|[^A-Za-z0-9_])(?:exit|EXIT|rc)=(-?\d+)").unwrap());
+
+fn nonzero_command_exit(line: &str) -> bool {
+    const PREFIX: &str = "Command exited with code ";
+    line.match_indices(PREFIX).any(|(i, _)| {
+        let rest = &line[i + PREFIX.len()..];
+        let bytes = rest.as_bytes();
+        let start = usize::from(bytes.first() == Some(&b'-'));
+        let digits = bytes[start..]
+            .iter()
+            .take_while(|b| b.is_ascii_digit())
+            .count();
+        digits > 0 && rest[..start + digits].parse::<i64>().is_ok_and(|n| n != 0)
+    })
+}
+
+/// `Exit code <n>` is Claude Code's nonzero exit, `Command exited with code <n>` is agy's,
+/// `exit=/EXIT=/rc=` catches echoed `$?`, and `FAIL` is the fixture gate's.
 pub fn is_red(t: &ToolUse) -> bool {
     if t.result_error {
         return true;
@@ -206,11 +226,18 @@ pub fn is_red(t: &ToolUse) -> bool {
                 .and_then(|rest| rest.split_whitespace().next())
                 .and_then(|n| n.parse::<i64>().ok())
                 .is_some_and(|n| n != 0)
+            || nonzero_command_exit(l)
+            || EXIT_TOKEN
+                .captures_iter(l)
+                .any(|c| c[1].parse::<i64>().is_ok_and(|n| n != 0))
     })
 }
 
-/// 0 with no timestamps: the column is `NOT NULL`.
+/// 0 with no duration or timestamps: the column is `NOT NULL`.
 pub fn minutes(t: &ToolUse, next: Option<&ToolUse>) -> f64 {
+    if let Some(ms) = t.duration_ms {
+        return ms as f64 / 60_000.0;
+    }
     let Some(start) = t.ts.as_deref().and_then(epoch_secs) else {
         return 0.0;
     };
@@ -629,6 +656,7 @@ mod tests {
             result_error: false,
             result_head: None,
             in_subagent: false,
+            duration_ms: None,
         }
     }
 
@@ -967,6 +995,32 @@ mod tests {
     }
 
     #[test]
+    fn an_echoed_nonzero_exit_token_is_red() {
+        let red_for = |head: &str| {
+            let mut t = bash("./gate.sh --inner");
+            t.result_head = Some(head.to_string());
+            is_red(&t)
+        };
+        assert!(red_for("ok\nexit=1\n"));
+        assert!(red_for("EXIT=2"));
+        assert!(red_for("gate rc=1"));
+        assert!(red_for("ELAPSED_SEC=214 EXIT=101"));
+        assert!(!red_for("exit=0"));
+        assert!(!red_for("rc=0"));
+        assert!(!red_for("myexit=1"));
+        assert!(!red_for("rc=x"));
+        assert!(!red_for("Exit=1"));
+        assert!(!red_for("RC=1"));
+        assert!(red_for(
+            "Duration: 1m24s\nCommand exited with code 1.\n\nCommand output:\nerr\n"
+        ));
+        assert!(red_for(
+            "The tool's output was truncated due to being too long. You can find the full output in a file at file:///tmp/out.txt.\n\nHere is a preview with the middle of the output truncated:\nDuration: 3m34s\nCommand exited with code 101.\n"
+        ));
+        assert!(!red_for("Command exited with code 0."));
+    }
+
+    #[test]
     fn minutes_come_from_the_timestamps_when_present() {
         let mut t = bash("./gate.sh --inner");
         assert_eq!(minutes(&t, None), 0.0);
@@ -977,6 +1031,58 @@ mod tests {
         let mut next = bash("ls");
         next.ts = Some("2026-10-10T10:03:00Z".to_string());
         assert!((minutes(&t, Some(&next)) - 3.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn an_agy_nonzero_exit_is_a_red_gate_row_with_its_minutes() {
+        let run_case = |code: i32| {
+            let tmp = tempfile::tempdir().unwrap();
+            let repo = tmp.path().join("repo");
+            fs::create_dir_all(&repo).unwrap();
+            let mut run = Run::create(&tmp.path().join("data"), &repo, "001", None, 1).unwrap();
+            run.set_gate_cmds(GateCmds {
+                gate: "cargo fmt --check && cargo test".into(),
+                inner: Some(
+                    "cargo fmt && cargo clippy --all-targets -- -D warnings && cargo test -q"
+                        .into(),
+                ),
+            });
+            let run_id = run.id().as_str().to_string();
+            let worker_id = run
+                .db()
+                .insert_worker(&run_id, "build", Some(1), None, "s1", "m", "high", "x")
+                .unwrap();
+            let lines = [
+                r#"{"event":"step_update","step_update":{"conversation_id":"a1","step_index":57,"state":"ACTIVE","step_type":"tool","tool_name":"run_command","tool_info":{"name":"run_command","parameters":{"CommandLine":"cargo fmt && cargo clippy --all-targets -- -D warnings && cargo test -q"}}}}"#.to_string(),
+                format!(
+                    r#"{{"event":"step_update","step_update":{{"conversation_id":"a1","step_index":57,"state":"DONE","step_type":"tool","tool_name":"run_command","duration_seconds":84.0,"tool_info":{{"name":"run_command","parameters":{{"CommandLine":"cargo fmt && cargo clippy --all-targets -- -D warnings && cargo test -q"}},"output":"Duration: 1m24s\nCommand exited with code {code}.\n\nCommand output:\nerror: test failed, to rerun pass `--lib`\n"}}}}}}"#
+                ),
+            ]
+            .join("\n");
+            let (_, summary) = stream::parse_for(Provider::Agy, &lines);
+            record_exit(&run, worker_id, &summary).unwrap();
+            run.db().gates(&run_id).unwrap()
+        };
+
+        let red = run_case(1);
+        assert_eq!(red.len(), 1);
+        assert_eq!(red[0].source, "worker");
+        assert!(red[0].red);
+        assert!(
+            (red[0].minutes - 1.4).abs() < 0.01,
+            "minutes={}",
+            red[0].minutes
+        );
+
+        let green = run_case(0);
+        assert_eq!(green.len(), 1);
+        assert_eq!(green[0].source, "worker");
+        assert!(!green[0].red);
+        assert!(
+            (green[0].minutes - 1.4).abs() < 0.01,
+            "minutes={}",
+            green[0].minutes
+        );
     }
 
     #[test]

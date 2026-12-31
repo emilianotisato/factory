@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::clock;
 use crate::provider::Provider;
 
 #[derive(Debug, Clone, Deserialize)]
@@ -198,6 +199,7 @@ pub struct ToolUse {
     /// What the gate verdict (`metrics::is_red`) reads; `result_chars` counts the whole.
     pub result_head: Option<String>,
     pub in_subagent: bool,
+    pub duration_ms: Option<u64>,
 }
 
 pub const RESULT_HEAD: usize = 4096;
@@ -361,6 +363,7 @@ impl Collector {
                         result_error: false,
                         result_head: None,
                         in_subagent,
+                        duration_ms: None,
                     });
                 }
             }
@@ -393,7 +396,9 @@ impl Collector {
             StreamEvent::Result(r) => {
                 let s = &mut self.summary;
                 s.has_result = true;
-                s.usage = r.usage.clone();
+                if let Some(u) = &r.usage {
+                    add_usage(s.usage.get_or_insert_with(Default::default), u);
+                }
                 s.model_usage = r.model_usage.clone();
                 s.num_turns = Some(self.own_turns.len() as u64 + self.anonymous_turns);
                 s.duration_ms = r.duration_ms;
@@ -510,7 +515,7 @@ pub fn parse_for(provider: Provider, text: &str) -> (Vec<StreamEvent>, Summary) 
     (events, s)
 }
 
-/// A 429, a rate limit or a usage limit in an error is a rejection `quota::Limit::from` pauses on.
+/// A 429, a rate limit, a usage limit or a quota error is a rejection `quota::Limit::from` pauses on.
 pub fn detect_rate_limit(msg: &str, resets_at: Option<u64>) -> Option<RateLimit> {
     let m = msg.to_ascii_lowercase();
     let named = [
@@ -521,6 +526,9 @@ pub fn detect_rate_limit(msg: &str, resets_at: Option<u64>) -> Option<RateLimit>
         "usage limit",
         "usage_limit",
         "too many requests",
+        "quota reached",
+        "quota exceeded",
+        "resource_exhausted",
     ]
     .iter()
     .any(|p| m.contains(p));
@@ -530,11 +538,46 @@ pub fn detect_rate_limit(msg: &str, resets_at: Option<u64>) -> Option<RateLimit>
         !(i > 0 && (b[i - 1].is_ascii_digit() || b[i - 1] == b':'))
             && !b.get(i + 3).is_some_and(u8::is_ascii_digit)
     });
-    (named || status).then(|| RateLimit {
-        status: Some("rejected".into()),
-        resets_at,
-        utilization_pct: None,
+    (named || status).then(|| {
+        let status = if m.contains("quota reached") || m.contains("quota exceeded") {
+            "quota reached"
+        } else {
+            "rejected"
+        };
+        RateLimit {
+            status: Some(status.into()),
+            resets_at: resets_at.or_else(|| resets_in_secs(msg).map(|s| clock::unix_now() + s)),
+            utilization_pct: None,
+        }
     })
+}
+
+fn resets_in_secs(msg: &str) -> Option<u64> {
+    let lower = msg.to_ascii_lowercase();
+    let needle = "resets in ";
+    let mut rest = &lower[lower.find(needle)? + needle.len()..];
+    let mut total: u64 = 0;
+    let mut matched = false;
+    for unit in ["d", "h", "m", "s", "ms"] {
+        rest = rest.trim_start_matches(' ');
+        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+        let after = &rest[digits..];
+        if digits == 0 || !after.starts_with(unit) || (unit == "m" && after.starts_with("ms")) {
+            continue;
+        }
+        let n: u64 = rest[..digits].parse().ok()?;
+        let secs = match unit {
+            "d" => n.checked_mul(86_400)?,
+            "h" => n.checked_mul(3_600)?,
+            "m" => n.checked_mul(60)?,
+            "s" => n,
+            _ => n.div_ceil(1_000),
+        };
+        total = total.checked_add(secs)?;
+        rest = &after[unit.len()..];
+        matched = true;
+    }
+    matched.then_some(total)
 }
 
 /// A 429 in a status field anywhere in an error event; other numbers, such as a duration, never count.
@@ -733,6 +776,7 @@ impl Norm {
             result_error: false,
             result_head: None,
             in_subagent: false,
+            duration_ms: None,
         });
         id
     }
@@ -765,6 +809,11 @@ impl Norm {
 
     /// A failure ends the worker the way a Claude error result does: its message, not earlier narration, is the result.
     fn fail(&mut self, msg: &str, event: &Value) {
+        self.fail_with_reset(msg, event, None);
+    }
+
+    /// `known_reset` outranks a reset guessed from the message's `Resets in`.
+    fn fail_with_reset(&mut self, msg: &str, event: &Value, known_reset: Option<u64>) {
         self.s.is_error = true;
         self.s.has_result = true;
         self.turn.clear();
@@ -772,10 +821,11 @@ impl Norm {
         if !msg.trim().is_empty() {
             self.error = Some(msg.to_string());
         }
-        let limit = detect_rate_limit(msg, resets_at(event)).or_else(|| {
+        let reset = resets_at(event).or(known_reset);
+        let limit = detect_rate_limit(msg, reset).or_else(|| {
             status_429(event).then(|| RateLimit {
                 status: Some("rejected".into()),
-                resets_at: resets_at(event),
+                resets_at: reset,
                 utilization_pct: None,
             })
         });
@@ -1043,6 +1093,13 @@ impl Norm {
                                 .or(err_obj)
                                 .unwrap_or(&Value::Null);
                             self.tool_result(&id, out, failed);
+                            if let Some(secs) = su["duration_seconds"].as_f64()
+                                && secs >= 0.0
+                                && let Some(&i) = self.pending.get(&id)
+                            {
+                                self.s.tool_uses[i].duration_ms =
+                                    Some((secs * 1000.0).round() as u64);
+                            }
                         }
                     }
                     _ => {}
@@ -1082,10 +1139,7 @@ impl Norm {
                 if is_err {
                     let prev_reset = self.s.rate_limit.as_ref().and_then(|rl| rl.resets_at);
                     let msg = str_at(r, &["/error", "/response", "/finished_reason"]).unwrap_or("");
-                    self.fail(msg, v);
-                    if let Some(rl) = &mut self.s.rate_limit {
-                        rl.resets_at = rl.resets_at.or(prev_reset);
-                    }
+                    self.fail_with_reset(msg, v, prev_reset);
                 } else {
                     self.s.has_result = true;
                     if let Some(resp) = str_at(r, &["/response"]).filter(|s| !s.trim().is_empty()) {
@@ -1096,10 +1150,7 @@ impl Norm {
             "error" => {
                 let prev_reset = self.s.rate_limit.as_ref().and_then(|rl| rl.resets_at);
                 let msg = str_at(v, &["/message", "/error/message", "/error"]).unwrap_or("error");
-                self.fail(msg, v);
-                if let Some(rl) = &mut self.s.rate_limit {
-                    rl.resets_at = rl.resets_at.or(prev_reset);
-                }
+                self.fail_with_reset(msg, v, prev_reset);
             }
             _ => {}
         }
@@ -1562,6 +1613,16 @@ mod tests {
         let (_, s) = parse_for(Provider::Agy, &agy);
         assert_eq!(s.rate_limit.unwrap().resets_at, Some(1_791_592_200));
 
+        let quota = [
+            r#"{"event":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":1791592200}}"#,
+            r#"{"event":"result","result":{"conversation_id":"a1","status":"ERROR","response":"","error":"Individual quota reached. Resets in 81h11m42s."}}"#,
+        ]
+        .join("\n");
+        let (_, s) = parse_for(Provider::Agy, &quota);
+        let rl = s.rate_limit.unwrap();
+        assert_eq!(rl.status.as_deref(), Some("quota reached"));
+        assert_eq!(rl.resets_at, Some(1_791_592_200));
+
         let mid = [
             r#"{"event":"init","conversation_id":"a1","init":{"model":"gemini-x","cwd":"/x"}}"#,
             r#"{"event":"step_update","step_update":{"conversation_id":"a1","step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":"Working"}}"#,
@@ -1629,5 +1690,88 @@ mod tests {
             );
         }
         assert_eq!(s.num_turns, Some(2));
+    }
+
+    #[test]
+    fn a_claude_stream_with_several_results_sums_their_usage() {
+        let multi = [
+            r#"{"type":"result","duration_ms":195991,"num_turns":32,"total_cost_usd":13.15535340000001,"terminal_reason":"completed","usage":{"input_tokens":56,"cache_creation_input_tokens":136923,"cache_read_input_tokens":3375247,"output_tokens":21061,"output_tokens_details":{"thinking_tokens":7534}}}"#,
+            r#"{"type":"result","duration_ms":1631,"num_turns":1,"total_cost_usd":13.15535340000001,"terminal_reason":"completed","usage":{"input_tokens":4,"cache_creation_input_tokens":2726,"cache_read_input_tokens":148627,"output_tokens":109,"output_tokens_details":{"thinking_tokens":24}}}"#,
+            r#"{"type":"result","duration_ms":16815,"num_turns":2,"total_cost_usd":13.15535340000001,"terminal_reason":"completed","usage":{"input_tokens":6,"cache_creation_input_tokens":4576,"cache_read_input_tokens":305654,"output_tokens":1674,"output_tokens_details":{"thinking_tokens":1184}}}"#,
+        ]
+        .join("\n");
+        let (_, s) = parse(&multi);
+        let u = s.usage.as_ref().expect("usage");
+        assert_eq!(u.input_tokens, Some(66));
+        assert_eq!(u.cache_creation_input_tokens, Some(144_225));
+        assert_eq!(u.cache_read_input_tokens, Some(3_829_528));
+        assert_eq!(u.output_tokens, Some(22_844));
+        assert_eq!(u.thinking(), Some(8_742));
+        assert_eq!(s.cost_usd, Some(13.15535340000001));
+        assert_eq!(s.duration_ms, Some(16_815));
+        assert_eq!(s.num_turns, Some(0));
+
+        let single = r#"{"type":"result","duration_ms":16815,"num_turns":2,"total_cost_usd":1.5,"terminal_reason":"completed","usage":{"input_tokens":6,"cache_creation_input_tokens":4576,"cache_read_input_tokens":305654,"output_tokens":1674,"output_tokens_details":{"thinking_tokens":1184}}}"#;
+        let (_, s) = parse(single);
+        let u = s.usage.as_ref().expect("single usage");
+        assert_eq!(u.input_tokens, Some(6));
+        assert_eq!(u.cache_creation_input_tokens, Some(4_576));
+        assert_eq!(u.cache_read_input_tokens, Some(305_654));
+        assert_eq!(u.output_tokens, Some(1_674));
+        assert_eq!(u.thinking(), Some(1_184));
+
+        let no_usage = r#"{"type":"result","duration_ms":100,"terminal_reason":"completed"}"#;
+        let (_, s) = parse(no_usage);
+        assert!(s.usage.is_none());
+
+        let with_trailing_empty = [single, no_usage].join("\n");
+        let (_, s) = parse(&with_trailing_empty);
+        assert_eq!(s.usage.as_ref().and_then(|u| u.output_tokens), Some(1_674));
+    }
+
+    #[test]
+    fn a_resets_in_duration_is_read_as_seconds() {
+        assert_eq!(
+            resets_in_secs(
+                "Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 81h20m23s. (response may be truncated)"
+            ),
+            Some(292_823)
+        );
+        assert_eq!(resets_in_secs("Resets in 81h11m42s."), Some(292_302));
+        assert_eq!(resets_in_secs("resets in 20m"), Some(1_200));
+        assert_eq!(resets_in_secs("Resets in 45s"), Some(45));
+        assert_eq!(resets_in_secs("Resets in 1h 20m."), Some(4_800));
+        assert_eq!(resets_in_secs("Resets in 2d3h"), Some(183_600));
+        assert_eq!(resets_in_secs("Resets in 500ms"), Some(1));
+        assert_eq!(resets_in_secs("Resets in 1m500ms"), Some(61));
+        assert_eq!(resets_in_secs("Resets in soon"), None);
+        assert_eq!(resets_in_secs("Quota reached"), None);
+    }
+
+    #[test]
+    fn a_quota_message_is_a_limit_named_quota_reached() {
+        let msg = "Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 81h20m23s. (response may be truncated)";
+        let t0 = clock::unix_now();
+        let rl = detect_rate_limit(msg, None).expect("quota limit");
+        let t1 = clock::unix_now();
+        assert_eq!(rl.status.as_deref(), Some("quota reached"));
+        let at = rl.resets_at.expect("resets_at");
+        assert!(
+            (t0 + 292_823..=t1 + 292_823).contains(&at),
+            "at={at} outside [{}, {}]",
+            t0 + 292_823,
+            t1 + 292_823
+        );
+
+        let rl = detect_rate_limit("Quota exceeded for model", None).expect("quota exceeded");
+        assert_eq!(rl.status.as_deref(), Some("quota reached"));
+
+        let rl = detect_rate_limit("RESOURCE_EXHAUSTED (429)", None).expect("resource exhausted");
+        assert_eq!(rl.status.as_deref(), Some("rejected"));
+
+        let rl = detect_rate_limit(msg, Some(5)).expect("explicit reset wins");
+        assert_eq!(rl.resets_at, Some(5));
+
+        assert!(detect_rate_limit("compile error", None).is_none());
     }
 }

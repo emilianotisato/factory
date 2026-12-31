@@ -18,7 +18,7 @@ use crate::pack::Part;
 use crate::provider::Provider;
 use crate::run::{GateCmds, Run};
 use crate::stream::Findings;
-use crate::{Error, Result, paths, quota, stream, worker};
+use crate::{Error, Result, clock, paths, quota, stream, worker};
 
 #[derive(Args, Debug, Clone)]
 pub struct ReportArgs {
@@ -541,6 +541,17 @@ fn ratio(num: u64, den: u64) -> f64 {
     }
 }
 
+pub fn worker_ms(w: &WorkerRow) -> Option<u64> {
+    if let (Some(start), Some(end)) = (
+        clock::from_rfc3339(&w.started_at),
+        w.ended_at.as_deref().and_then(clock::from_rfc3339),
+    ) && let Some(secs) = end.checked_sub(start)
+    {
+        return Some(secs.saturating_mul(1000));
+    }
+    w.duration_ms.map(|v| v.max(0) as u64)
+}
+
 pub fn compute(db: &Db, run_id: &str, cockpit: Option<&Measure>) -> Result<Report> {
     let workers = db.workers(run_id)?;
     let gates = db.gates(run_id)?;
@@ -553,7 +564,7 @@ pub fn compute(db: &Db, run_id: &str, cockpit: Option<&Measure>) -> Result<Repor
         let ms: u64 = workers
             .iter()
             .filter(|w| roles.contains(&w.role.as_str()))
-            .map(|w| n(w.duration_ms))
+            .map(|w| worker_ms(w).unwrap_or(0))
             .sum();
         round(ms as f64 / 60_000.0, 2)
     };
@@ -1264,5 +1275,113 @@ mod tests {
         assert!(v["score"].is_null());
         assert!(v["cockpit_tokens"].is_null());
         assert_eq!(v["workers"]["total"], 0);
+    }
+
+    #[test]
+    fn polish_minutes_are_the_workers_wall_clock() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let run = Run::create(&tmp.path().join("data"), &repo, "001", None, 1).unwrap();
+        run.db()
+            .conn()
+            .execute(
+                "INSERT INTO workers (run_id, role, started_at, ended_at, duration_ms) VALUES (?1, 'polish', ?2, ?3, ?4)",
+                rusqlite::params![
+                    run.id().as_str(),
+                    "2026-12-12T18:53:39Z",
+                    "2026-12-12T19:11:09Z",
+                    16_815i64,
+                ],
+            )
+            .unwrap();
+
+        let minutes_cell = |numbers: &str| {
+            let line = numbers
+                .lines()
+                .find(|l| l.starts_with("| polish |"))
+                .expect("polish row");
+            line.split('|')
+                .map(str::trim)
+                .filter(|c| !c.is_empty())
+                .nth(5)
+                .expect("minutes cell")
+                .to_string()
+        };
+
+        let r = compute(run.db(), run.id().as_str(), None).unwrap();
+        assert!(
+            r.lines().iter().any(|l| l == "polish_minutes: 17.50"),
+            "{:?}",
+            r.lines()
+        );
+        let nums = crate::retro::numbers(run.db(), run.id().as_str(), &repo).unwrap();
+        assert_eq!(minutes_cell(&nums), "18");
+
+        run.db()
+            .conn()
+            .execute(
+                "UPDATE workers SET ended_at = NULL WHERE run_id = ?1",
+                rusqlite::params![run.id().as_str()],
+            )
+            .unwrap();
+        let r = compute(run.db(), run.id().as_str(), None).unwrap();
+        assert!(
+            r.lines().iter().any(|l| l == "polish_minutes: 0.28"),
+            "{:?}",
+            r.lines()
+        );
+        let nums = crate::retro::numbers(run.db(), run.id().as_str(), &repo).unwrap();
+        assert_eq!(minutes_cell(&nums), "0");
+
+        run.db()
+            .conn()
+            .execute(
+                "UPDATE workers SET started_at = 'x', ended_at = ?2 WHERE run_id = ?1",
+                rusqlite::params![run.id().as_str(), "2026-12-12T19:11:09Z"],
+            )
+            .unwrap();
+        let r = compute(run.db(), run.id().as_str(), None).unwrap();
+        assert!(
+            r.lines().iter().any(|l| l == "polish_minutes: 0.28"),
+            "{:?}",
+            r.lines()
+        );
+        let nums = crate::retro::numbers(run.db(), run.id().as_str(), &repo).unwrap();
+        assert_eq!(minutes_cell(&nums), "0");
+
+        run.db()
+            .conn()
+            .execute(
+                "UPDATE workers SET started_at = ?2, ended_at = ?3 WHERE run_id = ?1",
+                rusqlite::params![
+                    run.id().as_str(),
+                    "2026-12-12T19:11:09Z",
+                    "2026-12-12T18:53:39Z",
+                ],
+            )
+            .unwrap();
+        let r = compute(run.db(), run.id().as_str(), None).unwrap();
+        assert!(
+            r.lines().iter().any(|l| l == "polish_minutes: 0.28"),
+            "{:?}",
+            r.lines()
+        );
+
+        run.db()
+            .conn()
+            .execute(
+                "UPDATE workers SET ended_at = NULL, duration_ms = NULL WHERE run_id = ?1",
+                rusqlite::params![run.id().as_str()],
+            )
+            .unwrap();
+        let r = compute(run.db(), run.id().as_str(), None).unwrap();
+        assert!(
+            r.lines().iter().any(|l| l == "polish_minutes: 0.00"),
+            "{:?}",
+            r.lines()
+        );
+        let nums = crate::retro::numbers(run.db(), run.id().as_str(), &repo).unwrap();
+        assert_eq!(minutes_cell(&nums), "—");
     }
 }
